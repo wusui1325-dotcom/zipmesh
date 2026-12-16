@@ -266,6 +266,9 @@ async function loadModelByIndex(idx) {
   $('st-mats').textContent = res.metrics.materials;
   $('st-bones').textContent = res.metrics.bones;
   $('st-time').textContent = `${currentExtractMs + res.metrics.loadMs} ms`;
+  const exp = viewer.renderer.toneMappingExposure;
+  $('exposure-slider').value = exp.toFixed(2);
+  $('exposure-val').textContent = exp.toFixed(2);
 
   // Animations & MMD VMD Motions
   const animSec = $('anim-section');

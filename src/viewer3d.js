@@ -379,7 +379,7 @@ export class Viewer3D {
   applyToneAndLightForMode(preset = this._lightingPreset || 'anime') {
     this._lightingPreset = preset;
     const isMMDAnime = this.isMMD && this.shadingMode === 'anime';
-    this.renderer.toneMapping = isMMDAnime ? THREE.NoToneMapping : THREE.ACESFilmicToneMapping;
+    this.renderer.toneMapping = isMMDAnime ? THREE.NeutralToneMapping : THREE.ACESFilmicToneMapping;
     this.setLightingPreset(preset);
   }
 
@@ -404,13 +404,15 @@ export class Viewer3D {
         this.rimLight.intensity = 0.22;
         this.renderer.toneMappingExposure = 1.0;
       } else {
-        // anime default for MMD (calibrated for true-color MeshStandardMaterial + 0.42 emissive)
-        this.hemiLight.intensity = 0.95;
-        this.keyLight.intensity = 0.72;
-        this.keyLight.color.setHex(0xffffff);
+        // anime default for MMD (NeutralToneMapping + balanced exposure, zero flashbang)
+        this.hemiLight.color.setHex(0xffffff);
+        this.hemiLight.groundColor.setHex(0x9aa4b8);
+        this.hemiLight.intensity = 0.65;
+        this.keyLight.intensity = 0.90;
+        this.keyLight.color.setHex(0xfffcf8);
         this.fillLight.intensity = 0.25;
-        this.rimLight.intensity = 0.25;
-        this.renderer.toneMappingExposure = 1.0;
+        this.rimLight.intensity = 0.18;
+        this.renderer.toneMappingExposure = 0.92;
       }
       return;
     }
