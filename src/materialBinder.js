@@ -91,7 +91,12 @@ export class MaterialBinder {
         obj.material = origRaw;
         obj.castShadow = true;
         obj.receiveShadow = true;
+        obj.frustumCulled = false;
         for (const m of origList) {
+          if (m && m.blending === THREE.CustomBlending) {
+            m.blending = THREE.NormalBlending;
+            m.needsUpdate = true;
+          }
           const matName = m?.name || obj.name || 'MMD Material';
           let rec = this.boundRecords.find((r) => r.material === m);
           if (!rec) {

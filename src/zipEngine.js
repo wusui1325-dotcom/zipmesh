@@ -100,20 +100,23 @@ function buildZipNameFixMap(u8) {
       const rawBytes = u8.subarray(pos + 46, pos + 46 + nameLen);
 
       if ((flags & 0x800) === 0) {
-        const fflateName = utf8Loose.decode(rawBytes);
+        let latin1Name = '';
+        for (let i = 0; i < rawBytes.length; i++) latin1Name += String.fromCharCode(rawBytes[i]);
+        const utf8Name = utf8Loose.decode(rawBytes);
         let decoded = null;
         try {
           decoded = utf8Strict.decode(rawBytes);
         } catch {
-          if (sjisDec) {
-            try { decoded = sjisDec.decode(rawBytes); } catch {}
-          }
-          if (!decoded && gbkDec) {
+          if (gbkDec) {
             try { decoded = gbkDec.decode(rawBytes); } catch {}
           }
+          if (!decoded && sjisDec) {
+            try { decoded = sjisDec.decode(rawBytes); } catch {}
+          }
         }
-        if (decoded && decoded !== fflateName) {
-          fixMap.set(fflateName, decoded);
+        if (decoded) {
+          if (decoded !== latin1Name) fixMap.set(latin1Name, decoded);
+          if (decoded !== utf8Name) fixMap.set(utf8Name, decoded);
         }
       }
       pos += 46 + nameLen + extraLen + commentLen;
@@ -261,7 +264,7 @@ export class ZipAssetBundle {
       const pa = MODEL_EXTS.indexOf(a.ext);
       const pb = MODEL_EXTS.indexOf(b.ext);
       if (pa !== pb) return pa - pb;
-      return a.size - b.size;
+      return b.size - a.size;
     });
 
     this.textures.sort((a, b) => a.name.localeCompare(b.name));

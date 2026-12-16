@@ -187,9 +187,11 @@ export class Viewer3D {
   _createLoadingManager(bundle, baseDir = '') {
     const manager = new THREE.LoadingManager();
     manager.setURLModifier((url) => {
-      if (url.startsWith('blob:') || url.startsWith('data:')) return url;
-      const decoded = decodeURIComponent(url);
-      const hit = bundle.findTexture(decoded, baseDir);
+      if (url.startsWith('data:')) return url;
+      if (url.startsWith('blob:') && !url.includes('__zip__/')) return url;
+      let clean = url.replace(/^.*__zip__\//, '');
+      try { clean = decodeURIComponent(clean); } catch {}
+      const hit = bundle.findTexture(clean, baseDir);
       if (hit) return bundle.getBlobUrl(hit.path);
       return WHITE_1X1_PNG;
     });
@@ -212,10 +214,11 @@ export class Viewer3D {
 
     if (this.isMMD) {
       const mmdLoader = new MMDLoader(manager);
-      const modelUrl = bundle.getBlobUrl(modelEntry.path);
-      root = await new Promise((resolve, reject) => {
-        mmdLoader.load(modelUrl, resolve, undefined, reject);
-      });
+      mmdLoader.setResourcePath('__zip__/');
+      const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+      const parser = mmdLoader._getParser();
+      const data = ext === 'pmd' ? parser.parsePmd(ab, true) : parser.parsePmx(ab, true);
+      root = mmdLoader.meshBuilder.setCrossOrigin('anonymous').build(data, '__zip__/');
     } else if (ext === 'fbx') {
       const loader = new FBXLoader(manager);
       const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
@@ -293,6 +296,7 @@ export class Viewer3D {
 
     wrapper.traverse((obj) => {
       if (obj.isMesh && obj.geometry) {
+        obj.frustumCulled = false;
         const pos = obj.geometry.attributes.position;
         if (pos) vertices += pos.count;
         if (obj.geometry.index) triangles += obj.geometry.index.count / 3;
