@@ -404,12 +404,12 @@ export class Viewer3D {
         this.rimLight.intensity = 0.22;
         this.renderer.toneMappingExposure = 1.0;
       } else {
-        // anime default for MMD
-        this.hemiLight.intensity = 0.76;
-        this.keyLight.intensity = 0.56;
+        // anime default for MMD (calibrated for true-color MeshStandardMaterial + 0.42 emissive)
+        this.hemiLight.intensity = 0.95;
+        this.keyLight.intensity = 0.72;
         this.keyLight.color.setHex(0xffffff);
-        this.fillLight.intensity = 0.14;
-        this.rimLight.intensity = 0.14;
+        this.fillLight.intensity = 0.25;
+        this.rimLight.intensity = 0.25;
         this.renderer.toneMappingExposure = 1.0;
       }
       return;
