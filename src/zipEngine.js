@@ -139,6 +139,8 @@ function buildZipNameFixMap(u8) {
     const gbkDec = (() => { try { return new TextDecoder('gbk', { fatal: true }); } catch { return null; } })();
     const sjisDec = (() => { try { return new TextDecoder('shift-jis', { fatal: true }); } catch { return null; } })();
 
+    // Pass 1: collect all non-UTF8-flagged entries with non-ASCII bytes
+    const nonUtf8Entries = [];
     let pos = cdOffset;
     const cdEnd = cdOffset + cdSize;
     while (pos + 46 <= cdEnd) {
@@ -150,26 +152,57 @@ function buildZipNameFixMap(u8) {
       const rawBytes = u8.subarray(pos + 46, pos + 46 + nameLen);
 
       if ((flags & 0x800) === 0) {
-        let latin1Name = '';
-        for (let i = 0; i < rawBytes.length; i++) latin1Name += String.fromCharCode(rawBytes[i]);
-        const utf8Name = utf8Loose.decode(rawBytes);
-        let decoded = null;
-        try {
-          decoded = utf8Strict.decode(rawBytes);
-        } catch {
-          if (gbkDec) {
-            try { decoded = gbkDec.decode(rawBytes); } catch {}
-          }
-          if (!decoded && sjisDec) {
-            try { decoded = sjisDec.decode(rawBytes); } catch {}
-          }
+        let hasHighByte = false;
+        for (let i = 0; i < rawBytes.length; i++) {
+          if (rawBytes[i] >= 0x80) { hasHighByte = true; break; }
         }
-        if (decoded) {
-          if (decoded !== latin1Name) fixMap.set(latin1Name, decoded);
-          if (decoded !== utf8Name) fixMap.set(utf8Name, decoded);
-        }
+        if (hasHighByte) nonUtf8Entries.push(rawBytes);
       }
       pos += 46 + nameLen + extraLen + commentLen;
+    }
+
+    if (nonUtf8Entries.length === 0) return fixMap;
+
+    // Determine archive-wide legacy encoding so 2-byte GBK chars (e.g. 目=C4 BF -> Ŀ, 裙=C8 B9 -> ȹ)
+    // are NEVER mis-decoded as valid 2-byte UTF-8 when the archive is GBK/Shift-JIS!
+    let utf8ValidCount = 0;
+    let gbkValidCount = 0;
+    let sjisValidCount = 0;
+    for (const rawBytes of nonUtf8Entries) {
+      try { utf8Strict.decode(rawBytes); utf8ValidCount++; } catch {}
+      if (gbkDec) { try { gbkDec.decode(rawBytes); gbkValidCount++; } catch {} }
+      if (sjisDec) { try { sjisDec.decode(rawBytes); sjisValidCount++; } catch {} }
+    }
+
+    const isAllUtf8 = utf8ValidCount === nonUtf8Entries.length;
+    const preferGbk = !isAllUtf8 && gbkDec && gbkValidCount >= sjisValidCount;
+    const preferSjis = !isAllUtf8 && sjisDec && sjisValidCount > gbkValidCount;
+
+    // Pass 2: decode consistently with archive-wide encoding
+    for (const rawBytes of nonUtf8Entries) {
+      let latin1Name = '';
+      for (let i = 0; i < rawBytes.length; i++) latin1Name += String.fromCharCode(rawBytes[i]);
+      const utf8Name = utf8Loose.decode(rawBytes);
+
+      let decoded = null;
+      const order = preferGbk
+        ? [gbkDec, sjisDec, utf8Strict]
+        : preferSjis
+          ? [sjisDec, gbkDec, utf8Strict]
+          : [utf8Strict, gbkDec, sjisDec];
+
+      for (const dec of order) {
+        if (!dec) continue;
+        try {
+          decoded = dec.decode(rawBytes);
+          break;
+        } catch {}
+      }
+
+      if (decoded) {
+        if (decoded !== latin1Name) fixMap.set(latin1Name, decoded);
+        if (decoded !== utf8Name) fixMap.set(utf8Name, decoded);
+      }
     }
   } catch {
     // Ignore malformed CD; fall back to fflate names
