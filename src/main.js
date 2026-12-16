@@ -349,6 +349,7 @@ function renderMaterials(records) {
         tags.push(`<span class="tag green" title="${rec.diffuse.requested || label}">${label}</span>`);
       }
     }
+    if (rec.matcap) tags.push(`<span class="tag">${rec.matcap.mode}: ${rec.matcap.name}</span>`);
     if (rec.normal) tags.push('<span class="tag">Normal</span>');
     if (rec.alpha) tags.push(`<span class="tag amber">${rec.alpha.name || 'Alpha'}</span>`);
     if (rec.doubleSide) tags.push('<span class="tag">2-Side</span>');

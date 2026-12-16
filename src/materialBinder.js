@@ -177,8 +177,12 @@ export class MaterialBinder {
           if (seenMat.has(cacheKey)) return seenMat.get(cacheKey);
 
           const tex = origMat?.map || null;
+          const matcap = origMat?.matcap || null;
+          const matcapCombine = origMat?.matcapCombine ?? THREE.MultiplyOperation;
           const mapFileName = origMat?.userData?.MMD?.mapFileName || '';
+          const matcapFileName = origMat?.userData?.MMD?.matcapFileName || '';
           const matchedEntry = mapFileName ? this.bundle.findTexture(mapFileName, this.baseDir) : null;
+          const matchedMatcap = matcapFileName ? this.bundle.findTexture(matcapFileName, this.baseDir) : null;
 
           const opacity = origMat?.opacity ?? 1.0;
           const isSemiTransparent = opacity < 0.99;
@@ -197,7 +201,7 @@ export class MaterialBinder {
             map: tex,
             emissive: tex ? new THREE.Color(0xffffff) : baseColor.clone(),
             emissiveMap: tex,
-            emissiveIntensity: isEyeOverlay ? 0.45 : (isEyeBase ? 0.28 : (tex ? 0.14 : 0.10)),
+            emissiveIntensity: isEyeOverlay ? 0.35 : (isEyeBase ? 0.25 : (tex ? 0.14 : 0.10)),
             roughness: 0.96,
             metalness: 0.0,
             envMapIntensity: 0.0,
@@ -208,6 +212,51 @@ export class MaterialBinder {
             depthWrite: !(isSemiTransparent || isEyeOverlay),
           });
 
+          // Preserve PMX sphere/matcap maps (envFlag 1 = Multiply e.g. eye iris L.png, envFlag 2 = Add e.g. highlights/sheen)
+          if (matcap) {
+            const fixMatcap = (t) => {
+              t.colorSpace = THREE.SRGBColorSpace;
+              t.needsUpdate = true;
+            };
+            fixMatcap(matcap);
+            if (Array.isArray(matcap.readyCallbacks)) matcap.readyCallbacks.push(fixMatcap);
+
+            const isMul = matcapCombine === THREE.MultiplyOperation;
+            const matcapStrength = isMul
+              ? 1.0
+              : (isEyeBase || isEyeOverlay ? 0.85 : 0.22);
+
+            built.onBeforeCompile = (shader) => {
+              shader.uniforms.uMmdMatcap = { value: matcap };
+              shader.uniforms.uMmdMatcapMode = { value: isMul ? 1 : 2 };
+              shader.uniforms.uMmdMatcapStrength = { value: matcapStrength };
+              shader.fragmentShader =
+                `uniform sampler2D uMmdMatcap;
+uniform int uMmdMatcapMode;
+uniform float uMmdMatcapStrength;
+` +
+                shader.fragmentShader.replace(
+                  '#include <opaque_fragment>',
+                  `
+                  {
+                    vec3 mmdViewDir = normalize( vViewPosition );
+                    vec3 mmdX = normalize( vec3( mmdViewDir.z, 0.0, -mmdViewDir.x ) );
+                    vec3 mmdY = cross( mmdViewDir, mmdX );
+                    vec2 mmdUv = vec2( dot( mmdX, normal ), -dot( mmdY, normal ) ) * 0.495 + 0.5;
+                    vec4 mmdMc = texture2D( uMmdMatcap, mmdUv );
+                    if ( uMmdMatcapMode == 1 ) {
+                      outgoingLight *= mix( vec3( 1.0 ), mmdMc.rgb, uMmdMatcapStrength );
+                    } else if ( uMmdMatcapMode == 2 ) {
+                      outgoingLight += mmdMc.rgb * uMmdMatcapStrength;
+                    }
+                  }
+                  #include <opaque_fragment>
+                  `
+                );
+            };
+            built.customProgramCacheKey = () => `mmd-matcap-${isMul ? 'mul' : 'add'}`;
+          }
+
           const rec = {
             materialName: matName,
             material: built,
@@ -217,6 +266,12 @@ export class MaterialBinder {
                   name: matchedEntry ? matchedEntry.name : (mapFileName || 'Texture'),
                   requested: mapFileName,
                   missing: Boolean(mapFileName && !matchedEntry),
+                }
+              : null,
+            matcap: matcap
+              ? {
+                  name: matchedMatcap ? matchedMatcap.name : (matcapFileName || 'MatCap'),
+                  mode: matcapCombine === THREE.MultiplyOperation ? 'Mul' : 'Add',
                 }
               : null,
             normal: null,
