@@ -1,17 +1,18 @@
 import * as THREE from 'three';
 
 /**
- * Smart texture & material binder for Unity / HoYoverse / AssetStudio / general 3D ZIP packs.
- * Automatically resolves Diffuse, Normal, Alpha, MatCap, CullMode, and BlendMode.
+ * Smart texture & material binder for Unity / HoYoverse / AssetStudio / MMD / general 3D ZIP packs.
+ * Automatically resolves Diffuse, Normal, Alpha, MatCap, CullMode, and preserves native MMDToonMaterial.
  */
 export class MaterialBinder {
   constructor(renderer, bundle) {
     this.renderer = renderer;
     this.bundle = bundle;
     this.textureLoader = new THREE.TextureLoader();
-    this.textureCache = new Map(); // path|srgb -> THREE.Texture
+    this.textureCache = new Map();
     this.maxAnisotropy = Math.min(renderer.capabilities.getMaxAnisotropy(), 8);
-    this.boundRecords = []; // { mesh, materialName, param, diffuse, normal, alpha, transparent, doubleSide, originalMat }
+    this.boundRecords = [];
+    this.nativeMaterials = new WeakMap(); // mesh -> original material(s) from loader
   }
 
   _loadTex(texEntry, isSRGB = false) {
@@ -36,13 +37,11 @@ export class MaterialBinder {
 
   _heuristicFindDiffuse(matName) {
     const clean = (matName || '').toLowerCase();
-    // Extract suffix after _Mat_ (e.g., Avatar_Lady_Bow_Anastasya_Mat_Body01 -> body01)
     const match = clean.match(/mat[_-]([a-z0-9]+)/i);
     const token = match ? match[1] : clean.replace(/[^a-z0-9]/g, '');
 
     if (!token) return null;
 
-    // Exact part match in diffuse textures
     const diffuses = this.bundle.textures.filter((t) => t.category === 'diffuse');
     for (const tex of diffuses) {
       const s = tex.stem.toLowerCase();
@@ -50,7 +49,6 @@ export class MaterialBinder {
         return tex;
       }
     }
-    // Broader match (e.g. brow -> face, gauze -> dress)
     if (token.includes('brow') || token.includes('lash')) {
       return diffuses.find((t) => t.stem.toLowerCase().includes('face')) || null;
     }
@@ -74,23 +72,57 @@ export class MaterialBinder {
     );
   }
 
-  bindScene(root, shadingMode = 'anime') {
+  bindScene(root, shadingMode = 'anime', isMMD = false) {
     this.boundRecords = [];
     const seenMat = new Map();
 
     root.traverse((obj) => {
       if (!obj.isMesh) return;
-      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-      const newMats = mats.map((origMat) => {
-        const matName = origMat?.name || obj.name || 'Material';
-        const cacheKey = `${matName}|${shadingMode}`;
+
+      // Preserve loader's original materials on first bind
+      if (!this.nativeMaterials.has(obj)) {
+        this.nativeMaterials.set(obj, obj.material);
+      }
+      const origRaw = this.nativeMaterials.get(obj);
+      const origList = Array.isArray(origRaw) ? origRaw : [origRaw];
+
+      // In anime mode for MMD, keep MMDLoader's native MMDToonMaterial (supports toon, sphere maps, outline, skinning)
+      if (isMMD && shadingMode === 'anime') {
+        obj.material = origRaw;
+        obj.castShadow = true;
+        obj.receiveShadow = true;
+        for (const m of origList) {
+          const matName = m?.name || obj.name || 'MMD Material';
+          let rec = this.boundRecords.find((r) => r.material === m);
+          if (!rec) {
+            rec = {
+              materialName: matName,
+              material: m,
+              param: null,
+              diffuse: m?.map ? { name: 'Embedded/Bound' } : null,
+              normal: m?.normalMap ? { name: 'Normal' } : null,
+              alpha: m?.transparent ? { name: 'Alpha' } : null,
+              transparent: Boolean(m?.transparent),
+              doubleSide: m?.side === THREE.DoubleSide,
+              meshCount: 0,
+            };
+            this.boundRecords.push(rec);
+          }
+          rec.meshCount++;
+        }
+        return;
+      }
+
+      const newMats = origList.map((origMat, idx) => {
+        const matName = origMat?.name || `${obj.name || 'Material'}_${idx}`;
+        const cacheKey = `${matName}|${shadingMode}|${origMat?.uuid || idx}`;
         if (seenMat.has(cacheKey)) {
           return seenMat.get(cacheKey);
         }
 
         const param = this.bundle.findMaterialParam(matName);
         let diffuseEntry = param?.mainTex ? this.bundle.findTexture(param.mainTex) : null;
-        if (!diffuseEntry) diffuseEntry = this._heuristicFindDiffuse(matName);
+        if (!diffuseEntry && !origMat?.map) diffuseEntry = this._heuristicFindDiffuse(matName);
 
         let normalEntry = param?.bumpMap ? this.bundle.findTexture(param.bumpMap) : null;
         if (!normalEntry && diffuseEntry) normalEntry = this._heuristicFindNormal(diffuseEntry);
@@ -103,15 +135,12 @@ export class MaterialBinder {
         const isFace = lowerName.includes('face');
         const isHair = lowerName.includes('hair');
 
-        // Determine transparency carefully:
-        // In HoYoverse assets, _Diffuse_a is often an emission/skin mask on opaque body/hair,
-        // NOT opacity. Only bind alphaMap when material explicitly uses alpha blending or is gauze/brow.
         const usesBlend = param ? (param.dstBlend === 10 || param.dstBlend === 1) : false;
         const usesAlpha = isGauze || (usesBlend && !isFace && !isHair);
         const alphaEntry = usesAlpha && diffuseEntry ? this.bundle.findAlphaTextureFor(diffuseEntry.stem) : null;
 
-        // Double-sided check: Unity _CullMode 0 = Off (DoubleSide), 2 = Back (FrontSide)
         const doubleSide =
+          origMat?.side === THREE.DoubleSide ||
           param?.cullMode === 0 ||
           isHair ||
           isGauze ||
@@ -120,11 +149,11 @@ export class MaterialBinder {
           lowerName.includes('cape') ||
           lowerName.includes('ribbon');
 
-        const diffuseTex = this._loadTex(diffuseEntry, true) || origMat?.map || null;
+        const diffuseTex = origMat?.map || this._loadTex(diffuseEntry, true) || null;
         if (diffuseTex) {
           diffuseTex.colorSpace = THREE.SRGBColorSpace;
         }
-        const normalTex = isFace || isBrow ? null : this._loadTex(normalEntry, false);
+        const normalTex = isFace || isBrow ? null : (origMat?.normalMap || this._loadTex(normalEntry, false));
         const alphaTex = this._loadTex(alphaEntry, false);
 
         const built = this._buildMaterial({
@@ -139,7 +168,6 @@ export class MaterialBinder {
           isFace,
           isBrow,
           isShell,
-          param,
           origMat,
         });
 
@@ -148,8 +176,8 @@ export class MaterialBinder {
           materialName: matName,
           material: built,
           param,
-          diffuse: diffuseEntry,
-          normal: normalEntry,
+          diffuse: diffuseEntry || (diffuseTex ? { name: 'Bound' } : null),
+          normal: normalEntry || (normalTex ? { name: 'Normal' } : null),
           alpha: alphaEntry,
           transparent: built.transparent,
           doubleSide,
@@ -158,11 +186,10 @@ export class MaterialBinder {
         return built;
       });
 
-      obj.material = Array.isArray(obj.material) ? newMats : newMats[0];
+      obj.material = Array.isArray(origRaw) ? newMats : newMats[0];
       obj.castShadow = true;
       obj.receiveShadow = true;
 
-      // Count meshes per material record
       for (const m of newMats) {
         const rec = this.boundRecords.find((r) => r.material === m);
         if (rec) rec.meshCount++;
@@ -184,7 +211,6 @@ export class MaterialBinder {
     isFace,
     isBrow,
     isShell,
-    param,
     origMat,
   }) {
     const side = doubleSide ? THREE.DoubleSide : THREE.FrontSide;
@@ -224,10 +250,9 @@ export class MaterialBinder {
       baseColor.copy(origMat.color);
     }
 
-    const isTransparent = Boolean(alphaTex) || isGauze || (isShell && !diffuseTex);
+    const isTransparent = Boolean(alphaTex) || Boolean(origMat?.transparent) || isGauze || (isShell && !diffuseTex);
 
     if (shadingMode === 'anime') {
-      // Vibrant, luminous anime-friendly PBR shading (high diffuse clarity, soft specular, crisp normals)
       const mat = new THREE.MeshStandardMaterial({
         name: matName,
         color: baseColor,
@@ -236,7 +261,7 @@ export class MaterialBinder {
         normalScale: new THREE.Vector2(0.45, 0.45),
         alphaMap: alphaTex,
         transparent: isTransparent,
-        opacity: isGauze && !alphaTex ? 0.58 : 1.0,
+        opacity: isGauze && !alphaTex ? 0.58 : (origMat?.opacity ?? 1.0),
         alphaTest: isBrow ? 0.35 : (isTransparent && !isGauze ? 0.1 : 0.0),
         depthWrite: !isGauze,
         side,
@@ -245,7 +270,6 @@ export class MaterialBinder {
         envMapIntensity: isCrystal ? 1.2 : 0.45,
       });
 
-      // Subtle emissive lift so anime textures don't crush to dark gray in shadows
       if (diffuseTex && !isGauze) {
         mat.emissive = new THREE.Color(0xffffff);
         mat.emissiveMap = diffuseTex;
@@ -254,7 +278,6 @@ export class MaterialBinder {
       return mat;
     }
 
-    // Default: 'pbr' studio rendering
     return new THREE.MeshStandardMaterial({
       name: matName,
       color: baseColor,
@@ -263,7 +286,7 @@ export class MaterialBinder {
       normalScale: new THREE.Vector2(0.65, 0.65),
       alphaMap: alphaTex,
       transparent: isTransparent,
-      opacity: isGauze && !alphaTex ? 0.55 : 1.0,
+      opacity: isGauze && !alphaTex ? 0.55 : (origMat?.opacity ?? 1.0),
       alphaTest: isBrow ? 0.35 : 0.0,
       depthWrite: !isGauze,
       side,
@@ -278,9 +301,6 @@ export class MaterialBinder {
       tex.dispose();
     }
     this.textureCache.clear();
-    for (const rec of this.boundRecords) {
-      rec.material?.dispose?.();
-    }
     this.boundRecords = [];
   }
 }

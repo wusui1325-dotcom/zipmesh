@@ -144,6 +144,23 @@ async function handleFile(file) {
   if (!file) return;
   const ext = file.name.split('.').pop().toLowerCase();
 
+  if (ext === 'vmd' && viewer.isMMD && currentBundle) {
+    try {
+      showLoader(`Loading motion ${file.name}...`, 60);
+      const buf = new Uint8Array(await file.arrayBuffer());
+      const path = `__dropped__/${file.name}`;
+      currentBundle.files.set(path, buf);
+      const motionEntry = { path, name: file.name, ext: 'vmd', size: buf.byteLength };
+      currentBundle.motions.push(motionEntry);
+      await viewer.playVmdMotion(motionEntry);
+      hideLoader();
+    } catch (err) {
+      hideLoader();
+      alert(`VMD 載入失敗 / Motion failed: ${err.message}`);
+    }
+    return;
+  }
+
   try {
     if (currentBundle) {
       currentBundle.dispose();
@@ -250,15 +267,29 @@ async function loadModelByIndex(idx) {
   $('st-bones').textContent = res.metrics.bones;
   $('st-time').textContent = `${currentExtractMs + res.metrics.loadMs} ms`;
 
-  // Animations
+  // Animations & MMD VMD Motions
   const animSec = $('anim-section');
   const animSel = $('anim-select');
   animSel.innerHTML = '';
-  if (res.animations.length > 0) {
+  const hasClips = res.animations.length > 0;
+  const hasMotions = res.motions && res.motions.length > 0;
+  if (hasClips || hasMotions) {
     animSec.classList.remove('hidden');
+    if (hasMotions) {
+      const noneOpt = document.createElement('option');
+      noneOpt.value = '';
+      noneOpt.textContent = lang === 'zh' ? '— 選擇 VMD 動作 —' : '— Select VMD Motion —';
+      animSel.appendChild(noneOpt);
+      res.motions.forEach((m, i) => {
+        const opt = document.createElement('option');
+        opt.value = `vmd:${i}`;
+        opt.textContent = `💃 ${m.name}`;
+        animSel.appendChild(opt);
+      });
+    }
     res.animations.forEach((a) => {
       const opt = document.createElement('option');
-      opt.value = a.index;
+      opt.value = `clip:${a.index}`;
       opt.textContent = `${a.name} (${a.duration.toFixed(1)}s)`;
       animSel.appendChild(opt);
     });
@@ -525,7 +556,16 @@ $('bg-group').onclick = (e) => {
 };
 
 // Animation controls
-$('anim-select').onchange = (e) => viewer.playAnimation(Number(e.target.value));
+$('anim-select').onchange = async (e) => {
+  const val = e.target.value;
+  if (!val) return;
+  if (val.startsWith('vmd:')) {
+    const m = currentBundle?.motions[Number(val.slice(4))];
+    if (m) await viewer.playVmdMotion(m);
+  } else if (val.startsWith('clip:')) {
+    viewer.playAnimation(Number(val.slice(5)));
+  }
+};
 $('btn-anim-play').onclick = () => {
   const playing = viewer.toggleAnimation();
   $('btn-anim-play').textContent = playing ? '⏸' : '▶';

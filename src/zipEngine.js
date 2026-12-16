@@ -1,7 +1,8 @@
 import { unzip } from 'fflate';
 
-const MODEL_EXTS = ['glb', 'gltf', 'fbx', 'dae', 'obj', 'stl'];
-const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif', 'tga']);
+const MODEL_EXTS = ['glb', 'gltf', 'pmx', 'pmd', 'fbx', 'dae', 'obj', 'stl'];
+const MOTION_EXTS = new Set(['vmd', 'vpd']);
+const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif', 'tga', 'sph', 'spa']);
 const RENDER_PATTERNS = [/^_?render\./i, /^preview\./i, /^thumb(nail)?\./i, /^cover\./i];
 
 const MIME_MAP = {
@@ -12,10 +13,16 @@ const MIME_MAP = {
   bmp: 'image/bmp',
   gif: 'image/gif',
   tga: 'image/x-tga',
+  sph: 'image/bmp',
+  spa: 'image/bmp',
   txt: 'text/plain',
   json: 'application/json',
   fbx: 'application/octet-stream',
   dae: 'model/vnd.collada+xml',
+  pmx: 'application/octet-stream',
+  pmd: 'application/octet-stream',
+  vmd: 'application/octet-stream',
+  vpd: 'text/plain',
   glb: 'model/gltf-binary',
   gltf: 'model/gltf+json',
   obj: 'text/plain',
@@ -33,18 +40,98 @@ function getBaseName(path) {
   return parts[parts.length - 1];
 }
 
+function getDirName(path) {
+  const idx = path.lastIndexOf('/');
+  return idx >= 0 ? path.slice(0, idx + 1) : '';
+}
+
 function getStem(filename) {
   const idx = filename.lastIndexOf('.');
   return idx >= 0 ? filename.slice(0, idx) : filename;
 }
 
+function normalizePath(p) {
+  const parts = p.replace(/\\/g, '/').split('/');
+  const stack = [];
+  for (const seg of parts) {
+    if (!seg || seg === '.') continue;
+    if (seg === '..') stack.pop();
+    else stack.push(seg);
+  }
+  return stack.join('/');
+}
+
+/**
+ * Decode non-UTF8 ZIP Central Directory filenames (GBK / Shift-JIS) accurately.
+ * Returns a Map<utf8OrBrokenName, decodedName> when any entry lacks the UTF-8 flag (0x800).
+ */
+function buildZipNameFixMap(u8) {
+  const fixMap = new Map();
+  try {
+    const view = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+    // Find End of Central Directory (0x06054b50) from the end
+    let eocd = -1;
+    const minPos = Math.max(0, u8.length - 65557);
+    for (let i = u8.length - 22; i >= minPos; i--) {
+      if (view.getUint32(i, true) === 0x06054b50) {
+        eocd = i;
+        break;
+      }
+    }
+    if (eocd < 0) return fixMap;
+
+    const cdOffset = view.getUint32(eocd + 16, true);
+    const cdSize = view.getUint32(eocd + 12, true);
+    if (cdOffset + cdSize > u8.length) return fixMap;
+
+    const utf8Strict = new TextDecoder('utf-8', { fatal: true });
+    const utf8Loose = new TextDecoder('utf-8');
+    const gbkDec = (() => { try { return new TextDecoder('gbk', { fatal: true }); } catch { return null; } })();
+    const sjisDec = (() => { try { return new TextDecoder('shift-jis', { fatal: true }); } catch { return null; } })();
+
+    let pos = cdOffset;
+    const cdEnd = cdOffset + cdSize;
+    while (pos + 46 <= cdEnd) {
+      if (view.getUint32(pos, true) !== 0x02014b50) break;
+      const flags = view.getUint16(pos + 8, true);
+      const nameLen = view.getUint16(pos + 28, true);
+      const extraLen = view.getUint16(pos + 30, true);
+      const commentLen = view.getUint16(pos + 32, true);
+      const rawBytes = u8.subarray(pos + 46, pos + 46 + nameLen);
+
+      if ((flags & 0x800) === 0) {
+        const fflateName = utf8Loose.decode(rawBytes);
+        let decoded = null;
+        try {
+          decoded = utf8Strict.decode(rawBytes);
+        } catch {
+          if (sjisDec) {
+            try { decoded = sjisDec.decode(rawBytes); } catch {}
+          }
+          if (!decoded && gbkDec) {
+            try { decoded = gbkDec.decode(rawBytes); } catch {}
+          }
+        }
+        if (decoded && decoded !== fflateName) {
+          fixMap.set(fflateName, decoded);
+        }
+      }
+      pos += 46 + nameLen + extraLen + commentLen;
+    }
+  } catch {
+    // Ignore malformed CD; fall back to fflate names
+  }
+  return fixMap;
+}
+
 function classifyTexture(name) {
   const lower = name.toLowerCase();
+  if (lower.endsWith('.sph') || lower.endsWith('.spa')) return 'matcap';
   if (lower.includes('_diffuse_a') || lower.endsWith('_a.png') || lower.includes('alpha') || lower.includes('opacity')) return 'alpha';
-  if (lower.includes('diffuse') || lower.includes('albedo') || lower.includes('basecolor') || lower.includes('color') || lower.includes('maintex')) return 'diffuse';
+  if (lower.includes('diffuse') || lower.includes('albedo') || lower.includes('basecolor') || lower.includes('maintex') || lower.includes('tex_') || lower.includes('body') || lower.includes('face') || lower.includes('hair') || lower.includes('cloth')) return 'diffuse';
   if (lower.includes('normal') || lower.includes('bump')) return 'normal';
   if (lower.includes('lightmap') || lower.includes('shadow') || lower.includes('ao')) return 'lightmap';
-  if (lower.includes('ramp')) return 'ramp';
+  if (lower.includes('ramp') || lower.includes('toon')) return 'ramp';
   if (lower.includes('matcap') || lower.includes('metal') || lower.includes('reflect')) return 'matcap';
   return 'other';
 }
@@ -103,15 +190,15 @@ export class ZipAssetBundle {
     this.files = filesMap; // Map<path, Uint8Array>
     this.blobUrls = new Map();
 
-    this.models = [];      // { path, name, ext, size }
+    this.models = [];      // { path, dir, name, ext, size }
+    this.motions = [];     // { path, name, ext, size }
     this.textures = [];    // { path, name, stem, ext, size, category }
     this.renders = [];     // { path, name, size }
-    this.materials = new Map(); // normalizedMatName -> parsed param object
-    this.materialFiles = [];    // { path, name, matName, data }
-    this.mtlFiles = new Map();  // lowerName -> path
-    this.allEntries = [];       // { path, name, ext, size }
+    this.materials = new Map();
+    this.materialFiles = [];
+    this.mtlFiles = new Map();
+    this.allEntries = [];
 
-    // Fast lookup maps for textures
     this.texByPath = new Map();
     this.texByBase = new Map();
     this.texByStem = new Map();
@@ -123,9 +210,9 @@ export class ZipAssetBundle {
     const decoder = new TextDecoder('utf-8');
 
     for (const [rawPath, bytes] of this.files.entries()) {
-      // Skip macOS metadata and empty directories
       if (rawPath.startsWith('__MACOSX/') || rawPath.endsWith('/')) continue;
       const path = rawPath.replace(/\\/g, '/');
+      const dir = getDirName(path);
       const name = getBaseName(path);
       const ext = getExt(name);
       const stem = getStem(name);
@@ -134,7 +221,9 @@ export class ZipAssetBundle {
       this.allEntries.push({ path, name, ext, size });
 
       if (MODEL_EXTS.includes(ext)) {
-        this.models.push({ path, name, ext, size });
+        this.models.push({ path, dir, name, ext, size });
+      } else if (MOTION_EXTS.has(ext)) {
+        this.motions.push({ path, name, ext, size });
       } else if (IMAGE_EXTS.has(ext)) {
         const isRender = RENDER_PATTERNS.some((re) => re.test(name));
         if (isRender) {
@@ -146,7 +235,6 @@ export class ZipAssetBundle {
 
         this.texByPath.set(path.toLowerCase(), texEntry);
         this.texByBase.set(name.toLowerCase(), texEntry);
-        // Prefer root textures over Parameters/ split channel textures if stem collides
         const stemKey = stem.toLowerCase();
         if (!this.texByStem.has(stemKey) || !path.toLowerCase().startsWith('parameters/')) {
           this.texByStem.set(stemKey, texEntry);
@@ -154,7 +242,6 @@ export class ZipAssetBundle {
       } else if (ext === 'mtl') {
         this.mtlFiles.set(name.toLowerCase(), path);
       } else if (ext === 'txt' || ext === 'json') {
-        // Attempt to parse Unity / AssetStudio material parameter JSON
         if (bytes.byteLength > 20 && bytes.byteLength < 500_000) {
           const head = decoder.decode(bytes.subarray(0, 64)).trimStart();
           if (head.startsWith('{')) {
@@ -170,7 +257,6 @@ export class ZipAssetBundle {
       }
     }
 
-    // Sort models by optimal loading speed & fidelity
     this.models.sort((a, b) => {
       const pa = MODEL_EXTS.indexOf(a.ext);
       const pb = MODEL_EXTS.indexOf(b.ext);
@@ -179,6 +265,7 @@ export class ZipAssetBundle {
     });
 
     this.textures.sort((a, b) => a.name.localeCompare(b.name));
+    this.motions.sort((a, b) => a.name.localeCompare(b.name));
     this.materialFiles.sort((a, b) => a.matName.localeCompare(b.matName));
   }
 
@@ -203,20 +290,26 @@ export class ZipAssetBundle {
     return url;
   }
 
-  findTexture(query) {
+  findTexture(query, baseDir = '') {
     if (!query) return null;
-    const clean = query.replace(/\\/g, '/').replace(/^\.\//, '');
+    const clean = normalizePath(query.replace(/^blob:[^/]+\//, ''));
     const lower = clean.toLowerCase();
+
+    if (baseDir) {
+      const rel = normalizePath(baseDir + clean).toLowerCase();
+      if (this.texByPath.has(rel)) return this.texByPath.get(rel);
+    }
+
     if (this.texByPath.has(lower)) return this.texByPath.get(lower);
 
     const base = getBaseName(clean).toLowerCase();
     if (this.texByBase.has(base)) return this.texByBase.get(base);
 
-    const stem = getStem(getBaseName(clean)).toLowerCase();
+    const stem = getStem(base).toLowerCase();
     if (this.texByStem.has(stem)) return this.texByStem.get(stem);
 
     // Handle DAE ids like Foo_Tex_Body_Diffuse_png
-    const daeStem = stem.replace(/_(png|jpg|jpeg|tga|webp)$/i, '');
+    const daeStem = stem.replace(/_(png|jpg|jpeg|tga|webp|bmp)$/i, '');
     if (this.texByStem.has(daeStem)) return this.texByStem.get(daeStem);
 
     return null;
@@ -241,7 +334,6 @@ export class ZipAssetBundle {
     const lower = matName.toLowerCase().trim();
     if (this.materials.has(lower)) return this.materials.get(lower);
 
-    // Strip common FBX/DAE suffixes like " (Instance)", ".001", "-material"
     const cleaned = lower
       .replace(/\s*\(instance\)$/i, '')
       .replace(/\.0*\d+$/, '')
@@ -270,6 +362,7 @@ export async function extractZipFile(file, onProgress) {
   const data = new Uint8Array(buffer);
 
   onProgress?.('Decompressing with fflate...', 45);
+  const fixMap = buildZipNameFixMap(data);
   const unzipped = await new Promise((resolve, reject) => {
     unzip(data, (err, result) => {
       if (err) reject(err);
@@ -278,7 +371,10 @@ export async function extractZipFile(file, onProgress) {
   });
 
   onProgress?.('Indexing 3D models & materials...', 80);
-  const filesMap = new Map(Object.entries(unzipped));
+  const filesMap = new Map();
+  for (const [k, v] of Object.entries(unzipped)) {
+    filesMap.set(fixMap.get(k) || k, v);
+  }
   const bundle = new ZipAssetBundle(file.name, file.size, filesMap);
   const elapsed = Math.round(performance.now() - t0);
   onProgress?.(`Ready (${elapsed} ms)`, 100);

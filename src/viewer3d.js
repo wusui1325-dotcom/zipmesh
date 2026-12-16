@@ -7,7 +7,13 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import { MTLLoader } from 'three/examples/jsm/loaders/MTLLoader.js';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
+import { MMDLoader } from 'three/examples/jsm/loaders/MMDLoader.js';
+import { MMDAnimationHelper } from 'three/examples/jsm/animation/MMDAnimationHelper.js';
 import { MaterialBinder } from './materialBinder.js';
+
+// Clean 1x1 white PNG for missing MMD default toon textures (toon01.bmp .. toon10.bmp)
+const WHITE_1X1_PNG =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC';
 
 export class Viewer3D {
   constructor(canvas, onStats) {
@@ -31,13 +37,11 @@ export class Viewer3D {
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
-    // Procedural studio environment (zero external HDRI fetch)
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.envRT = pmrem.fromScene(new RoomEnvironment(), 0.04);
     this.scene.environment = this.envRT.texture;
     pmrem.dispose();
 
-    // Controls
     this.controls = new OrbitControls(this.camera, canvas);
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.07;
@@ -48,7 +52,6 @@ export class Viewer3D {
     this.controls.maxDistance = 30;
     this.controls.target.set(0, 1.05, 0);
 
-    // Lighting rig
     this.hemiLight = new THREE.HemisphereLight(0xf8faff, 0x2a2f45, 1.05);
     this.scene.add(this.hemiLight);
 
@@ -67,7 +70,6 @@ export class Viewer3D {
     this.rimLight.position.set(0.2, 3.0, -3.6);
     this.scene.add(this.rimLight);
 
-    // Studio floor grid + shadow catcher
     this.gridHelper = new THREE.GridHelper(6, 24, 0x3b4261, 0x1e2235);
     this.gridHelper.material.transparent = true;
     this.gridHelper.material.opacity = 0.55;
@@ -81,12 +83,14 @@ export class Viewer3D {
     this.shadowPlane.receiveShadow = true;
     this.scene.add(this.shadowPlane);
 
-    // State
     this.modelRoot = null;
+    this.innerMesh = null;
     this.skeletonHelper = null;
     this.binder = null;
     this.bundle = null;
+    this.isMMD = false;
     this.mixer = null;
+    this.mmdHelper = null;
     this.animations = [];
     this.activeAction = null;
     this.isPlayingAnim = true;
@@ -97,7 +101,6 @@ export class Viewer3D {
     this.modelMetrics = null;
     this.meshList = [];
 
-    // FPS tracking
     this.clock = new THREE.Clock();
     this._frames = 0;
     this._fpsTime = performance.now();
@@ -124,8 +127,9 @@ export class Viewer3D {
     this._rafId = requestAnimationFrame(() => this._loop());
     const dt = Math.min(this.clock.getDelta(), 0.1);
 
-    if (this.mixer && this.isPlayingAnim) {
-      this.mixer.update(dt);
+    if (this.isPlayingAnim) {
+      if (this.mmdHelper) this.mmdHelper.update(dt);
+      if (this.mixer) this.mixer.update(dt);
     }
     this.controls.autoRotate = this.autoRotate;
     this.controls.autoRotateSpeed = 1.6;
@@ -172,19 +176,22 @@ export class Viewer3D {
       this.mixer.stopAllAction();
       this.mixer = null;
     }
+    this.mmdHelper = null;
+    this.innerMesh = null;
+    this.isMMD = false;
     this.animations = [];
     this.activeAction = null;
     this.meshList = [];
   }
 
-  _createLoadingManager(bundle) {
+  _createLoadingManager(bundle, baseDir = '') {
     const manager = new THREE.LoadingManager();
     manager.setURLModifier((url) => {
       if (url.startsWith('blob:') || url.startsWith('data:')) return url;
-      const hit = bundle.findTexture(decodeURIComponent(url));
+      const decoded = decodeURIComponent(url);
+      const hit = bundle.findTexture(decoded, baseDir);
       if (hit) return bundle.getBlobUrl(hit.path);
-      // Fallback: return tiny transparent 1x1 data URI to prevent 404 console spam
-      return 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVQI12NgAAIABQAABjkB6QAAAABJRU5ErkJggg==';
+      return WHITE_1X1_PNG;
     });
     return manager;
   }
@@ -197,12 +204,19 @@ export class Viewer3D {
     const bytes = bundle.getBytes(modelEntry.path);
     if (!bytes) throw new Error(`Model file not found: ${modelEntry.path}`);
 
-    const manager = this._createLoadingManager(bundle);
+    const manager = this._createLoadingManager(bundle, modelEntry.dir || '');
     const ext = modelEntry.ext;
     let root = null;
     let animations = [];
+    this.isMMD = ext === 'pmx' || ext === 'pmd';
 
-    if (ext === 'fbx') {
+    if (this.isMMD) {
+      const mmdLoader = new MMDLoader(manager);
+      const modelUrl = bundle.getBlobUrl(modelEntry.path);
+      root = await new Promise((resolve, reject) => {
+        mmdLoader.load(modelUrl, resolve, undefined, reject);
+      });
+    } else if (ext === 'fbx') {
       const loader = new FBXLoader(manager);
       const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
       root = loader.parse(ab, '');
@@ -224,7 +238,6 @@ export class Viewer3D {
     } else if (ext === 'obj') {
       const text = new TextDecoder('utf-8').decode(bytes);
       const objLoader = new OBJLoader(manager);
-      // Bind matching MTL if present
       const mtlMatch = text.match(/^mtllib\s+(.+)$/m);
       if (mtlMatch) {
         const mtlName = mtlMatch[1].trim().split(/[\\/]/).pop().toLowerCase();
@@ -247,12 +260,11 @@ export class Viewer3D {
       throw new Error(`Unsupported format: .${ext}`);
     }
 
-    // Wrap in normalization container
+    this.innerMesh = root;
     const wrapper = new THREE.Group();
     wrapper.name = modelEntry.name;
     wrapper.add(root);
 
-    // Auto-normalize scale & center on floor y=0
     wrapper.updateMatrixWorld(true);
     const box = new THREE.Box3().setFromObject(root);
     const size = box.getSize(new THREE.Vector3());
@@ -271,11 +283,9 @@ export class Viewer3D {
     this.modelRoot = wrapper;
     this.scene.add(wrapper);
 
-    // Bind materials & textures intelligently
     this.binder = new MaterialBinder(this.renderer, bundle);
-    const boundMaterials = this.binder.bindScene(wrapper, this.shadingMode);
+    const boundMaterials = this.binder.bindScene(wrapper, this.shadingMode, this.isMMD);
 
-    // Collect geometry & skeleton stats
     let vertices = 0;
     let triangles = 0;
     let bones = 0;
@@ -305,7 +315,7 @@ export class Viewer3D {
       this.scene.add(this.skeletonHelper);
     }
 
-    // Animations
+    // Animations: embedded clips or VMD motions in ZIP for MMD
     this.animations = animations;
     if (animations.length > 0) {
       this.mixer = new THREE.AnimationMixer(root);
@@ -321,7 +331,7 @@ export class Viewer3D {
       meshes: this.meshList.length,
       materials: boundMaterials.length,
       bones,
-      animations: animations.length,
+      animations: animations.length + (this.isMMD ? bundle.motions.length : 0),
       loadMs,
     };
 
@@ -329,14 +339,29 @@ export class Viewer3D {
       metrics: this.modelMetrics,
       boundMaterials,
       meshes: this.meshList,
-      animations: animations.map((a, i) => ({ index: i, name: a.name || `Clip ${i + 1}`, duration: a.duration })),
+      isMMD: this.isMMD,
+      animations: animations.map((a, i) => ({ index: i, type: 'clip', name: a.name || `Clip ${i + 1}`, duration: a.duration })),
+      motions: this.isMMD ? bundle.motions : [],
     };
+  }
+
+  async playVmdMotion(motionEntry) {
+    if (!this.isMMD || !this.innerMesh || !this.bundle) return;
+    const manager = this._createLoadingManager(this.bundle);
+    const mmdLoader = new MMDLoader(manager);
+    const vmdUrl = this.bundle.getBlobUrl(motionEntry.path);
+    const clip = await new Promise((resolve, reject) => {
+      mmdLoader.loadAnimation(vmdUrl, this.innerMesh, resolve, undefined, reject);
+    });
+    this.mmdHelper = new MMDAnimationHelper({ afterglow: 2.0 });
+    this.mmdHelper.add(this.innerMesh, { animation: clip, physics: false });
+    this.isPlayingAnim = true;
   }
 
   setShadingMode(mode) {
     this.shadingMode = mode;
     if (this.modelRoot && this.binder) {
-      return this.binder.bindScene(this.modelRoot, mode);
+      return this.binder.bindScene(this.modelRoot, mode, this.isMMD);
     }
     return [];
   }
@@ -357,7 +382,6 @@ export class Viewer3D {
       this.rimLight.intensity = 1.85;
       this.renderer.toneMappingExposure = 1.05;
     } else {
-      // studio
       this.hemiLight.intensity = 1.05;
       this.keyLight.intensity = 1.65;
       this.keyLight.color.setHex(0xfffaf2);
