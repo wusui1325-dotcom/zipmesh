@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b0d14" />
+  <meta name="description" content="ZipMesh — 極速純前端 3D 模型壓縮包預覽器，支援 FBX / DAE / GLB / OBJ / STL 與 AssetStudio / Unity 材質貼圖自動綁定。" />
+  <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+  <link rel="manifest" href="/manifest.json" />
+  <title>ZipMesh — 3D 模型壓縮包極速預覽器</title>
+</head>
+<body class="bg-obsidian">
+  <div id="app">
+    <!-- 3D Viewport -->
+    <main id="viewport-wrap">
+      <canvas id="gl-canvas"></canvas>
+
+      <!-- Top Header Bar -->
+      <header class="top-bar glass">
+        <div class="brand">
+          <img src="/icon.svg" alt="ZipMesh" class="brand-icon" />
+          <span class="brand-name">ZipMesh</span>
+          <span id="zip-badge" class="zip-badge hidden"></span>
+        </div>
+
+        <div id="model-switcher-wrap" class="model-switcher hidden">
+          <select id="model-select" title="Switch 3D model inside ZIP"></select>
+        </div>
+
+        <div class="top-actions">
+          <div id="perf-pill" class="perf-pill hidden" title="FPS / Triangles">
+            <span id="fps-val">60</span> FPS · <span id="tri-val">0</span>
+          </div>
+          <button id="btn-render-ref" class="icon-btn hidden" title="對比 _Render.png 預覽圖">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>
+            <span class="btn-label" data-i18n="refRender">參考圖</span>
+          </button>
+          <button id="btn-screenshot" class="icon-btn hidden" title="截圖 (PNG)">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+          </button>
+          <button id="btn-open" class="primary-btn">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+            <span data-i18n="openZip">開啟 ZIP</span>
+          </button>
+          <button id="btn-lang" class="icon-btn" title="Switch Language">EN</button>
+          <button id="btn-toggle-panel" class="icon-btn" title="切換檢視面板">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="15" y1="3" x2="15" y2="21"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- Floating Reference Render PiP -->
+      <div id="render-pip" class="render-pip glass hidden">
+        <div class="pip-header">
+          <span id="pip-title">_Render.png</span>
+          <button id="pip-close" class="mini-close">✕</button>
+        </div>
+        <img id="pip-img" alt="Reference Render" />
+      </div>
+
+      <!-- Bottom Floating Toolbar -->
+      <div id="bottom-bar" class="bottom-bar glass hidden">
+        <div class="seg-group" id="shading-group" role="group">
+          <button class="seg-btn active" data-mode="anime">Anime+</button>
+          <button class="seg-btn" data-mode="pbr">PBR</button>
+          <button class="seg-btn" data-mode="clay">Clay</button>
+          <button class="seg-btn" data-mode="normal">Normal</button>
+          <button class="seg-btn" data-mode="wireframe">Wire</button>
+        </div>
+
+        <div class="divider"></div>
+
+        <div class="cam-group">
+          <button class="chip-btn" data-view="front" data-i18n="viewFront">正面</button>
+          <button class="chip-btn" data-view="face" data-i18n="viewFace">特寫</button>
+          <button class="chip-btn" data-view="back" data-i18n="viewBack">背面</button>
+          <button class="chip-btn" data-view="left" data-i18n="viewLeft">側面</button>
+          <button class="chip-btn" data-view="top" data-i18n="viewTop">頂視</button>
+        </div>
+
+        <div class="divider"></div>
+
+        <div class="toggle-group">
+          <button id="btn-rotate" class="icon-chip" title="自動旋轉">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
+          </button>
+          <button id="btn-bones" class="icon-chip" title="顯示骨架 (Bones)">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><line x1="8" y1="8" x2="16" y2="16"/><circle cx="18" cy="6" r="2"/><line x1="16.5" y1="7.5" x2="12" y2="12"/></svg>
+          </button>
+          <button id="btn-grid" class="icon-chip active" title="顯示地板網格">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="3" x2="9" y2="21"/><line x1="15" y1="3" x2="15" y2="21"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- Empty State / Dropzone Overlay -->
+      <section id="drop-overlay" class="drop-overlay">
+        <div class="drop-card glass">
+          <div class="drop-glow"></div>
+          <img src="/icon.svg" alt="ZipMesh" class="drop-logo" />
+          <h1 data-i18n="heroTitle">極速預覽 3D 模型壓縮包</h1>
+          <p class="hero-sub" data-i18n="heroSub">
+            拖放 <code>.zip</code> 模型包到此處，100% 本地瀏覽器零上傳解壓，自動綁定貼圖與 AssetStudio / Unity 材質參數。
+          </p>
+
+          <div class="drop-actions">
+            <button id="btn-drop-pick" class="primary-btn lg">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+              <span data-i18n="pickFile">選擇 ZIP 或 3D 模型檔</span>
+            </button>
+          </div>
+
+          <div class="url-row">
+            <input id="url-input" type="url" placeholder="https://.../model.zip" />
+            <button id="btn-load-url" class="ghost-btn" data-i18n="loadUrl">載入連結</button>
+          </div>
+
+          <div class="feature-pills">
+            <span>FBX · DAE · GLB · OBJ · STL</span>
+            <span data-i18n="featLocal">fflate 毫秒本地解壓</span>
+            <span data-i18n="featAuto">自動解析 Parameters/*.txt</span>
+            <span data-i18n="featPwa">PWA 離線 / Android 可安裝</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Dragging Active Border -->
+      <div id="drag-mask" class="drag-mask hidden">
+        <div class="drag-mask-inner">
+          <span data-i18n="dropNow">放開以立即預覽模型壓縮包</span>
+        </div>
+      </div>
+
+      <!-- Loading Progress Overlay -->
+      <div id="loader-overlay" class="loader-overlay hidden">
+        <div class="loader-card glass">
+          <div class="spinner"></div>
+          <div id="loader-text" class="loader-text">Loading...</div>
+          <div class="progress-track">
+            <div id="loader-bar" class="progress-bar"></div>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <!-- Right Inspector Sidebar -->
+    <aside id="inspector" class="inspector glass collapsed">
+      <div class="tabs">
+        <button class="tab-btn active" data-tab="scene" data-i18n="tabScene">場景</button>
+        <button class="tab-btn" data-tab="materials" data-i18n="tabMaterials">材質</button>
+        <button class="tab-btn" data-tab="textures" data-i18n="tabTextures">貼圖</button>
+        <button class="tab-btn" data-tab="files" data-i18n="tabFiles">檔案</button>
+      </div>
+
+      <div class="tab-body">
+        <!-- Scene Tab -->
+        <div id="panel-scene" class="tab-panel active">
+          <div class="section">
+            <h3 data-i18n="lighting">燈光預設</h3>
+            <div class="btn-grid-3" id="lighting-group">
+              <button class="chip-btn active" data-light="anime" data-i18n="lightAnime">二次元柔光</button>
+              <button class="chip-btn" data-light="studio" data-i18n="lightStudio">攝影棚</button>
+              <button class="chip-btn" data-light="dramatic" data-i18n="lightDramatic">輪廓逆光</button>
+            </div>
+          </div>
+
+          <div class="section">
+            <div class="label-row">
+              <h3 data-i18n="exposure">曝光強度</h3>
+              <span id="exposure-val" class="mono">1.08</span>
+            </div>
+            <input id="exposure-slider" type="range" min="0.5" max="2.0" step="0.02" value="1.08" />
+          </div>
+
+          <div class="section">
+            <h3 data-i18n="background">背景主題</h3>
+            <div class="btn-grid-4" id="bg-group">
+              <button class="swatch-btn active" data-bg="bg-obsidian" title="Obsidian" style="background:#0b0d14"></button>
+              <button class="swatch-btn" data-bg="bg-slate" title="Slate" style="background:linear-gradient(180deg,#1e293b,#0f172a)"></button>
+              <button class="swatch-btn" data-bg="bg-studio" title="Light Studio" style="background:linear-gradient(180deg,#e2e8f0,#cbd5e1)"></button>
+              <button class="swatch-btn" data-bg="bg-checker" title="Checkerboard" style="background:repeating-conic-gradient(#334155 0% 25%,#1e293b 0% 50%) 50%/12px 12px"></button>
+            </div>
+          </div>
+
+          <div id="anim-section" class="section hidden">
+            <h3 data-i18n="animations">內建動畫</h3>
+            <div class="anim-row">
+              <select id="anim-select"></select>
+              <button id="btn-anim-play" class="ghost-btn">⏸</button>
+            </div>
+          </div>
+
+          <div class="section">
+            <h3 data-i18n="modelStats">模型資訊</h3>
+            <div id="stats-grid" class="stats-grid">
+              <div class="stat-box"><span data-i18n="statVerts">頂點</span><strong id="st-verts">—</strong></div>
+              <div class="stat-box"><span data-i18n="statTris">三角面</span><strong id="st-tris">—</strong></div>
+              <div class="stat-box"><span data-i18n="statMeshes">網格數</span><strong id="st-meshes">—</strong></div>
+              <div class="stat-box"><span data-i18n="statMats">材質數</span><strong id="st-mats">—</strong></div>
+              <div class="stat-box"><span data-i18n="statBones">骨骼數</span><strong id="st-bones">—</strong></div>
+              <div class="stat-box"><span data-i18n="statTime">載入耗時</span><strong id="st-time">—</strong></div>
+            </div>
+          </div>
+
+          <div class="section">
+            <h3 data-i18n="meshParts">網格部件開關</h3>
+            <div id="mesh-list" class="item-list"></div>
+          </div>
+        </div>
+
+        <!-- Materials Tab -->
+        <div id="panel-materials" class="tab-panel">
+          <div id="mat-list" class="item-list"></div>
+        </div>
+
+        <!-- Textures Tab -->
+        <div id="panel-textures" class="tab-panel">
+          <div class="tex-filters" id="tex-filters">
+            <button class="chip-btn active" data-cat="all">All</button>
+            <button class="chip-btn" data-cat="diffuse">Diffuse</button>
+            <button class="chip-btn" data-cat="normal">Normal</button>
+            <button class="chip-btn" data-cat="lightmap">Lightmap</button>
+            <button class="chip-btn" data-cat="alpha">Alpha</button>
+            <button class="chip-btn" data-cat="ramp">Ramp</button>
+          </div>
+          <div id="tex-grid" class="tex-grid"></div>
+        </div>
+
+        <!-- Files Tab -->
+        <div id="panel-files" class="tab-panel">
+          <input id="file-search" class="search-input" type="search" placeholder="搜尋壓縮包內檔案..." />
+          <div id="file-list" class="item-list"></div>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- Lightbox Modal for Texture / JSON Inspection -->
+  <div id="modal" class="modal hidden">
+    <div class="modal-backdrop"></div>
+    <div class="modal-card glass">
+      <div class="modal-header">
+        <span id="modal-title" class="mono"></span>
+        <div class="modal-actions">
+          <a id="modal-download" class="ghost-btn sm" download>下載</a>
+          <button id="modal-close" class="mini-close">✕</button>
+        </div>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <input id="file-input" type="file" accept=".zip,.fbx,.dae,.glb,.gltf,.obj,.stl" hidden />
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
