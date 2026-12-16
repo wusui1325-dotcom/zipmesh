@@ -2,7 +2,7 @@ import * as THREE from 'three';
 
 const EYE_OVERLAY_RE = /(目光|星目|ハイライト|highlight|eyelight|eye_light|star|glow|照れ|blush|tear|涙|泪)/i;
 const EYE_BASE_RE = /(^目$|瞳|eye|iris|pupil)/i;
-const OVERLAY_CUTOUT_RE = /(睫|眉|lash|brow|毛领2|毛領2|冰冠|氷冠|gauze|veil|glass|lace)/i;
+const SOFT_OVERLAY_RE = /(毛领2|毛領2|冰冠|氷冠|gauze|veil|glass|sparkle|effect|aura|体s$|裙s$|_s$)/i;
 
 /**
  * Inspect a decoded texture image (HTMLImageElement, ImageBitmap, Canvas, or DataTexture)
@@ -242,7 +242,7 @@ export class MaterialBinder {
           const isEyeOverlay = EYE_OVERLAY_RE.test(matName);
           const isEyeBase = EYE_BASE_RE.test(matName);
           const isStarOverlay = /(星目|star)/i.test(matName);
-          const isOverlayCutout = OVERLAY_CUTOUT_RE.test(matName);
+          const isSoftOverlay = SOFT_OVERLAY_RE.test(matName) || /_s\./i.test(mapFileName);
           const isMissingMap = Boolean(mapFileName && !matchedEntry);
           let fallbackLoaded = false;
           let hideBrokenOverlay = false;
@@ -359,23 +359,31 @@ uniform float uMmdMatcapStrength;
               t.needsUpdate = true;
 
               const info = analyzeTexturePixels(t);
-              const needsAlpha = isSemiTransparent || Boolean(origMat?.transparent) || info.hasAlpha || isEyeOverlay;
+              // Respect MMDLoader's per-UV transparency check (origMat.transparent) for body/dress/skirt
+              // so shared texture atlases with empty transparent margins never turn opaque clothing see-through!
+              const isUvTransparent = Boolean(origMat?.transparent);
 
               if (info.isDarkBgAdditive && isEyeOverlay) {
-                // Black-background eye highlight/starlight without alpha channel -> additive blend
                 built.transparent = true;
                 built.blending = THREE.AdditiveBlending;
                 built.depthWrite = false;
                 built.alphaTest = 0.0;
                 rec.alpha = { name: 'Additive' };
                 rec.transparent = true;
-              } else if (needsAlpha) {
+              } else if (isSemiTransparent || isEyeOverlay || (isSoftOverlay && (isUvTransparent || info.hasAlpha))) {
+                // Genuine soft-alpha overlay (eye highlights, blush, ice crown, fur overlay, _s effect layers)
                 built.transparent = true;
-                const useSoftBlend = isSemiTransparent || isEyeOverlay || info.hasSoftAlpha || isOverlayCutout;
-                built.alphaTest = useSoftBlend ? 0.0 : 0.05;
-                built.depthWrite = !(isSemiTransparent || isEyeOverlay || (info.hasSoftAlpha && !isEyeBase));
+                built.alphaTest = 0.0;
+                built.depthWrite = false;
                 rec.alpha = { name: 'Alpha' };
                 rec.transparent = true;
+              } else if (isUvTransparent) {
+                // Solid clothing / accessories / lashes with alpha-cutout UVs: keep depthWrite=true so back layers never bleed through!
+                built.transparent = false;
+                built.alphaTest = 0.35;
+                built.depthWrite = true;
+                rec.alpha = { name: 'Cutout' };
+                rec.transparent = false;
               }
 
               built.needsUpdate = true;
