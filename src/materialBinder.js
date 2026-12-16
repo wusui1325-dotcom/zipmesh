@@ -100,6 +100,57 @@ export class MaterialBinder {
     }, 80);
   }
 
+  _loadMmdFallbackTex(texEntry, onReady) {
+    if (!texEntry) return null;
+    const key = `mmd|${texEntry.path}`;
+    if (this.textureCache.has(key)) {
+      const cached = this.textureCache.get(key);
+      if (onReady && cached.image) onReady(cached);
+      return cached;
+    }
+    const url = this.bundle.getBlobUrl(texEntry.path);
+    if (!url) return null;
+    const tex = this.textureLoader.load(url, (t) => {
+      t.flipY = false;
+      t.wrapS = THREE.RepeatWrapping;
+      t.wrapT = THREE.RepeatWrapping;
+      t.colorSpace = THREE.SRGBColorSpace;
+      t.needsUpdate = true;
+      onReady?.(t);
+    });
+    tex.flipY = false;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = this.maxAnisotropy;
+    this.textureCache.set(key, tex);
+    return tex;
+  }
+
+  _findMmdEyeFallback(isStarOverlay = false) {
+    if (isStarOverlay) {
+      return (
+        this.bundle.findTexture('L2.png', this.baseDir) ||
+        this.bundle.findTexture('star.png', this.baseDir) ||
+        null
+      );
+    }
+    const direct =
+      this.bundle.findTexture('L.png', this.baseDir) ||
+      this.bundle.findTexture('eye.png', this.baseDir) ||
+      this.bundle.findTexture('iris.png', this.baseDir) ||
+      this.bundle.findTexture('瞳.png', this.baseDir) ||
+      this.bundle.findTexture('眼.png', this.baseDir);
+    if (direct) return direct;
+    return (
+      this.bundle.textures.find((t) => {
+        const s = t.stem.toLowerCase();
+        if (s.includes('mask') || s.endsWith('_s') || s === '目光' || s === 'l2' || s === 'l3') return false;
+        return /^(eye|iris|pupil|hitomi|瞳|眼|目)/i.test(s);
+      }) || null
+    );
+  }
+
   _loadTex(texEntry, isSRGB = false) {
     if (!texEntry) return null;
     const key = `${texEntry.path}|${isSRGB ? 'srgb' : 'lin'}`;
@@ -176,20 +227,40 @@ export class MaterialBinder {
           const cacheKey = `mmd-anime|${matName}|${origMat?.uuid || idx}`;
           if (seenMat.has(cacheKey)) return seenMat.get(cacheKey);
 
-          const tex = origMat?.map || null;
-          const matcap = origMat?.matcap || null;
+          let tex = origMat?.map || null;
+          const rawMatcap = origMat?.matcap || null;
           const matcapCombine = origMat?.matcapCombine ?? THREE.MultiplyOperation;
           const mapFileName = origMat?.userData?.MMD?.mapFileName || '';
           const matcapFileName = origMat?.userData?.MMD?.matcapFileName || '';
-          const matchedEntry = mapFileName ? this.bundle.findTexture(mapFileName, this.baseDir) : null;
+          let matchedEntry = mapFileName ? this.bundle.findTexture(mapFileName, this.baseDir) : null;
           const matchedMatcap = matcapFileName ? this.bundle.findTexture(matcapFileName, this.baseDir) : null;
+          // Never apply a missing matcap (its fallback WHITE_1X1_PNG would blow out Add blending to pure white!)
+          const matcap = (rawMatcap && (!matcapFileName || matchedMatcap)) ? rawMatcap : null;
 
           const opacity = origMat?.opacity ?? 1.0;
           const isSemiTransparent = opacity < 0.99;
           const isEyeOverlay = EYE_OVERLAY_RE.test(matName);
           const isEyeBase = EYE_BASE_RE.test(matName);
+          const isStarOverlay = /(星目|star)/i.test(matName);
           const isOverlayCutout = OVERLAY_CUTOUT_RE.test(matName);
-          const initialTransparent = isSemiTransparent || Boolean(origMat?.transparent) || isEyeOverlay;
+          const isMissingMap = Boolean(mapFileName && !matchedEntry);
+          let fallbackLoaded = false;
+          let hideBrokenOverlay = false;
+
+          let pendingFallbackEntry = null;
+          if (isMissingMap && isEyeBase) {
+            pendingFallbackEntry = this._findMmdEyeFallback(false);
+          } else if (isMissingMap && isEyeOverlay) {
+            pendingFallbackEntry = isStarOverlay ? this._findMmdEyeFallback(true) : null;
+            if (!pendingFallbackEntry) hideBrokenOverlay = true;
+          }
+
+          if (pendingFallbackEntry) {
+            matchedEntry = pendingFallbackEntry;
+            fallbackLoaded = true;
+          }
+
+          const initialTransparent = isSemiTransparent || Boolean(origMat?.transparent) || isEyeOverlay || hideBrokenOverlay;
 
           const baseColor = tex
             ? new THREE.Color(0xffffff)
@@ -201,18 +272,19 @@ export class MaterialBinder {
             map: tex,
             emissive: tex ? new THREE.Color(0xffffff) : baseColor.clone(),
             emissiveMap: tex,
-            emissiveIntensity: isEyeOverlay ? 0.35 : (isEyeBase ? 0.25 : (tex ? 0.14 : 0.10)),
+            emissiveIntensity: isEyeOverlay ? 0.35 : (isEyeBase ? 0.22 : (tex ? 0.14 : 0.10)),
             roughness: 0.96,
             metalness: 0.0,
             envMapIntensity: 0.0,
             side: origMat?.side ?? THREE.DoubleSide,
             transparent: initialTransparent,
-            opacity,
+            opacity: hideBrokenOverlay ? 0.0 : opacity,
             alphaTest: 0.0,
-            depthWrite: !(isSemiTransparent || isEyeOverlay),
+            depthWrite: !(isSemiTransparent || isEyeOverlay || hideBrokenOverlay),
+            visible: !hideBrokenOverlay,
           });
 
-          // Preserve PMX sphere/matcap maps (envFlag 1 = Multiply e.g. eye iris L.png, envFlag 2 = Add e.g. highlights/sheen)
+          // Preserve PMX sphere/matcap maps (envFlag 1 = Multiply, envFlag 2 = Add) only when present in ZIP
           if (matcap) {
             const fixMatcap = (t) => {
               t.colorSpace = THREE.SRGBColorSpace;
@@ -281,7 +353,7 @@ uniform float uMmdMatcapStrength;
             meshCount: 0,
           };
 
-          if (tex) {
+          if (tex || pendingFallbackEntry) {
             const syncTextureAndAlpha = (t) => {
               t.colorSpace = THREE.SRGBColorSpace;
               t.needsUpdate = true;
@@ -310,7 +382,14 @@ uniform float uMmdMatcapStrength;
               this._scheduleNotify();
             };
 
-            if (tex.image && (tex.image.width > 0 || tex.image.data)) {
+            if (pendingFallbackEntry) {
+              const fbTex = this._loadMmdFallbackTex(pendingFallbackEntry, syncTextureAndAlpha);
+              if (fbTex) {
+                built.map = fbTex;
+                built.emissiveMap = fbTex;
+                built.needsUpdate = true;
+              }
+            } else if (tex.image && (tex.image.width > 0 || tex.image.data)) {
               syncTextureAndAlpha(tex);
             } else {
               tex.colorSpace = THREE.SRGBColorSpace;
