@@ -594,9 +594,17 @@ $('btn-lang').onclick = () => {
   applyLang();
 };
 
-// Register PWA Service Worker
+// Register PWA Service Worker with zero-cache update check & auto-refresh on new deploy
 if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.register('/sw.js').catch(() => {});
+  let reloading = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (reloading) return;
+    reloading = true;
+    window.location.reload();
+  });
+  navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' })
+    .then((reg) => reg.update().catch(() => {}))
+    .catch(() => {});
 }
 
 // Auto-load ?url=... if provided
