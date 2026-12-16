@@ -109,6 +109,10 @@ export class Viewer3D {
 
     this._onResize = this.resize.bind(this);
     window.addEventListener('resize', this._onResize);
+    if (typeof ResizeObserver !== 'undefined' && this.canvas.parentElement) {
+      this._resizeObserver = new ResizeObserver(() => this.resize());
+      this._resizeObserver.observe(this.canvas.parentElement);
+    }
     this.resize();
     this._loop();
   }
@@ -286,6 +290,7 @@ export class Viewer3D {
     this.modelRoot = wrapper;
     this.scene.add(wrapper);
 
+    this.applyToneAndLightForMode();
     this.binder = new MaterialBinder(this.renderer, bundle);
     const boundMaterials = this.binder.bindScene(wrapper, this.shadingMode, this.isMMD);
 
@@ -364,20 +369,59 @@ export class Viewer3D {
 
   setShadingMode(mode) {
     this.shadingMode = mode;
+    this.applyToneAndLightForMode();
     if (this.modelRoot && this.binder) {
       return this.binder.bindScene(this.modelRoot, mode, this.isMMD);
     }
     return [];
   }
 
+  applyToneAndLightForMode(preset = this._lightingPreset || 'anime') {
+    this._lightingPreset = preset;
+    const isMMDAnime = this.isMMD && this.shadingMode === 'anime';
+    this.renderer.toneMapping = isMMDAnime ? THREE.NoToneMapping : THREE.ACESFilmicToneMapping;
+    this.setLightingPreset(preset);
+  }
+
   setLightingPreset(preset) {
+    this._lightingPreset = preset;
+    const isMMDAnime = this.isMMD && this.shadingMode === 'anime';
+
+    if (isMMDAnime) {
+      // Balanced MMD lighting (prevents overblown white skin & preserves anime colors)
+      if (preset === 'dramatic') {
+        this.hemiLight.intensity = 0.42;
+        this.keyLight.intensity = 0.95;
+        this.keyLight.color.setHex(0xfff1e0);
+        this.fillLight.intensity = 0.12;
+        this.rimLight.intensity = 0.65;
+        this.renderer.toneMappingExposure = 1.0;
+      } else if (preset === 'studio') {
+        this.hemiLight.intensity = 0.65;
+        this.keyLight.intensity = 0.72;
+        this.keyLight.color.setHex(0xfffaf2);
+        this.fillLight.intensity = 0.18;
+        this.rimLight.intensity = 0.22;
+        this.renderer.toneMappingExposure = 1.0;
+      } else {
+        // anime default for MMD
+        this.hemiLight.intensity = 0.76;
+        this.keyLight.intensity = 0.56;
+        this.keyLight.color.setHex(0xffffff);
+        this.fillLight.intensity = 0.14;
+        this.rimLight.intensity = 0.14;
+        this.renderer.toneMappingExposure = 1.0;
+      }
+      return;
+    }
+
     if (preset === 'anime') {
-      this.hemiLight.intensity = 1.25;
-      this.keyLight.intensity = 1.45;
+      this.hemiLight.intensity = 1.15;
+      this.keyLight.intensity = 1.35;
       this.keyLight.color.setHex(0xffffff);
-      this.fillLight.intensity = 0.85;
-      this.rimLight.intensity = 0.9;
-      this.renderer.toneMappingExposure = 1.12;
+      this.fillLight.intensity = 0.7;
+      this.rimLight.intensity = 0.75;
+      this.renderer.toneMappingExposure = 1.06;
     } else if (preset === 'dramatic') {
       this.hemiLight.intensity = 0.45;
       this.keyLight.intensity = 2.4;
@@ -386,12 +430,12 @@ export class Viewer3D {
       this.rimLight.intensity = 1.85;
       this.renderer.toneMappingExposure = 1.05;
     } else {
-      this.hemiLight.intensity = 1.05;
-      this.keyLight.intensity = 1.65;
+      this.hemiLight.intensity = 1.0;
+      this.keyLight.intensity = 1.55;
       this.keyLight.color.setHex(0xfffaf2);
-      this.fillLight.intensity = 0.65;
-      this.rimLight.intensity = 0.85;
-      this.renderer.toneMappingExposure = 1.08;
+      this.fillLight.intensity = 0.6;
+      this.rimLight.intensity = 0.8;
+      this.renderer.toneMappingExposure = 1.05;
     }
   }
 
@@ -486,6 +530,7 @@ export class Viewer3D {
   dispose() {
     cancelAnimationFrame(this._rafId);
     window.removeEventListener('resize', this._onResize);
+    this._resizeObserver?.disconnect();
     this.clearModel();
     this.envRT?.dispose();
     this.controls.dispose();

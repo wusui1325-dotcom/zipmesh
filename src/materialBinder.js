@@ -93,8 +93,41 @@ export class MaterialBinder {
         obj.receiveShadow = true;
         obj.frustumCulled = false;
         for (const m of origList) {
-          if (m && m.blending === THREE.CustomBlending) {
-            m.blending = THREE.NormalBlending;
+          if (m) {
+            if (m.blending === THREE.CustomBlending) {
+              m.blending = THREE.NormalBlending;
+            }
+            // Fix Three.js r170 MMDLoader ColorManagement bugs:
+            // 1. gradientMap must be linear (NoColorSpace), not SRGB, or shadows crush dark.
+            // Hook readyCallbacks so our colorSpace runs AFTER MMDLoader's async texture onLoad.
+            if (m.gradientMap) {
+              const fixGrad = (t) => { t.colorSpace = THREE.NoColorSpace; t.needsUpdate = true; };
+              fixGrad(m.gradientMap);
+              if (Array.isArray(m.gradientMap.readyCallbacks)) m.gradientMap.readyCallbacks.push(fixGrad);
+            }
+            // 2. Multiply matcaps (.sph) in Genshin/MME PMX packs are shader masks that turn hair/eyes black in WebGL.
+            if (m.matcap && m.matcapCombine === THREE.MultiplyOperation) {
+              m.matcap = null;
+            } else if (m.matcap) {
+              const fixMc = (t) => { t.colorSpace = THREE.NoColorSpace; t.needsUpdate = true; };
+              fixMc(m.matcap);
+              if (Array.isArray(m.matcap.readyCallbacks)) m.matcap.readyCallbacks.push(fixMc);
+            }
+            // 3. Ensure diffuse map updates after async flipY/colorSpace change (especially TGA).
+            if (m.map) {
+              const fixMap = (t) => { t.colorSpace = THREE.SRGBColorSpace; t.needsUpdate = true; };
+              fixMap(m.map);
+              if (Array.isArray(m.map.readyCallbacks)) m.map.readyCallbacks.push(fixMap);
+            }
+            // 4. Keep opaque MMD layers depth-sorted cleanly so eye/hair layers don't overlap incorrectly.
+            if (m.opacity >= 0.99 && m.transparent) {
+              m.alphaTest = Math.max(m.alphaTest || 0, 0.08);
+              m.depthWrite = true;
+            }
+            // 5. Prevent MMD ambient/emissive from washing out light skin/dress textures.
+            if (m.emissive && m.map) {
+              m.emissiveIntensity = 0.25;
+            }
             m.needsUpdate = true;
           }
           const matName = m?.name || obj.name || 'MMD Material';
