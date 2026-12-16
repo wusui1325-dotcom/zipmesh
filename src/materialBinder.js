@@ -1,18 +1,103 @@
 import * as THREE from 'three';
 
+const EYE_OVERLAY_RE = /(目光|星目|ハイライト|highlight|eyelight|eye_light|star|glow|照れ|blush|tear|涙|泪)/i;
+const EYE_BASE_RE = /(^目$|瞳|eye|iris|pupil)/i;
+const OVERLAY_CUTOUT_RE = /(睫|眉|lash|brow|毛领2|毛領2|冰冠|氷冠|gauze|veil|glass|lace)/i;
+
+/**
+ * Inspect a decoded texture image (HTMLImageElement, ImageBitmap, Canvas, or DataTexture)
+ * on a small offscreen canvas to detect alpha transparency and black-background additive overlays.
+ */
+function analyzeTexturePixels(tex) {
+  try {
+    const img = tex?.image;
+    if (!img) return { hasAlpha: false, hasSoftAlpha: false, isDarkBgAdditive: false, avgLuma: 255 };
+
+    let data = null;
+    let w = 0;
+    let h = 0;
+
+    if (img.data && img.width && img.height) {
+      // DataTexture (e.g. TGALoader)
+      data = img.data;
+      w = img.width;
+      h = img.height;
+    } else if (img.width > 0 && img.height > 0) {
+      const size = Math.min(96, Math.max(img.width, img.height));
+      const scale = size / Math.max(img.width, img.height);
+      w = Math.max(1, Math.round(img.width * scale));
+      h = Math.max(1, Math.round(img.height * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      ctx.drawImage(img, 0, 0, w, h);
+      data = ctx.getImageData(0, 0, w, h).data;
+    }
+
+    if (!data || data.length < 4) {
+      return { hasAlpha: false, hasSoftAlpha: false, isDarkBgAdditive: false, avgLuma: 255 };
+    }
+
+    const total = Math.floor(data.length / 4);
+    const step = Math.max(1, Math.floor(total / 2500));
+    let sampled = 0;
+    let transparentCount = 0;
+    let softAlphaCount = 0;
+    let nearBlackCount = 0;
+    let brightCount = 0;
+    let lumaSum = 0;
+
+    for (let i = 0; i < total; i += step) {
+      const p = i * 4;
+      const r = data[p];
+      const g = data[p + 1];
+      const b = data[p + 2];
+      const a = data[p + 3];
+      sampled++;
+      const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+      lumaSum += luma;
+      if (a < 250) transparentCount++;
+      if (a > 12 && a < 244) softAlphaCount++;
+      if (luma < 14) nearBlackCount++;
+      if (luma > 90) brightCount++;
+    }
+
+    const hasAlpha = transparentCount > 0;
+    const hasSoftAlpha = softAlphaCount > Math.max(2, sampled * 0.005);
+    const isDarkBgAdditive = !hasAlpha && nearBlackCount > sampled * 0.55 && brightCount > 0;
+    const avgLuma = sampled > 0 ? lumaSum / sampled : 255;
+
+    return { hasAlpha, hasSoftAlpha, isDarkBgAdditive, avgLuma };
+  } catch {
+    return { hasAlpha: false, hasSoftAlpha: false, isDarkBgAdditive: false, avgLuma: 255 };
+  }
+}
+
 /**
  * Smart texture & material binder for Unity / HoYoverse / AssetStudio / MMD / general 3D ZIP packs.
- * Automatically resolves Diffuse, Normal, Alpha, MatCap, CullMode, and preserves native MMDToonMaterial.
+ * Automatically resolves Diffuse, Normal, Alpha, MatCap, CullMode, and async MMD PNG alpha transparency.
  */
 export class MaterialBinder {
-  constructor(renderer, bundle) {
+  constructor(renderer, bundle, baseDir = '', onRecordsUpdated = null) {
     this.renderer = renderer;
     this.bundle = bundle;
+    this.baseDir = baseDir;
+    this.onRecordsUpdated = onRecordsUpdated;
     this.textureLoader = new THREE.TextureLoader();
     this.textureCache = new Map();
     this.maxAnisotropy = Math.min(renderer.capabilities.getMaxAnisotropy(), 8);
     this.boundRecords = [];
-    this.nativeMaterials = new WeakMap(); // mesh -> original material(s) from loader
+    this.nativeMaterials = new WeakMap();
+    this._updateTimer = null;
+  }
+
+  _scheduleNotify() {
+    if (!this.onRecordsUpdated) return;
+    clearTimeout(this._updateTimer);
+    this._updateTimer = setTimeout(() => {
+      this.onRecordsUpdated?.(this.boundRecords);
+    }, 80);
   }
 
   _loadTex(texEntry, isSRGB = false) {
@@ -79,15 +164,12 @@ export class MaterialBinder {
     root.traverse((obj) => {
       if (!obj.isMesh) return;
 
-      // Preserve loader's original materials on first bind
       if (!this.nativeMaterials.has(obj)) {
         this.nativeMaterials.set(obj, obj.material);
       }
       const origRaw = this.nativeMaterials.get(obj);
       const origList = Array.isArray(origRaw) ? origRaw : [origRaw];
 
-      // In anime mode for MMD, convert broken MMDToonMaterial into clean true-color Anime PBR
-      // (fixes PMX low-diffuse/high-ambient black eyes & dark hair, removes Blinn-Phong chrome glare)
       if (isMMD && shadingMode === 'anime') {
         const cleanMats = origList.map((origMat, idx) => {
           const matName = origMat?.name || `${obj.name || 'MMD'}_${idx}`;
@@ -95,21 +177,16 @@ export class MaterialBinder {
           if (seenMat.has(cacheKey)) return seenMat.get(cacheKey);
 
           const tex = origMat?.map || null;
-          if (tex) {
-            const fixTex = (t) => {
-              t.colorSpace = THREE.SRGBColorSpace;
-              t.needsUpdate = true;
-            };
-            fixTex(tex);
-            if (Array.isArray(tex.readyCallbacks)) tex.readyCallbacks.push(fixTex);
-          }
+          const mapFileName = origMat?.userData?.MMD?.mapFileName || '';
+          const matchedEntry = mapFileName ? this.bundle.findTexture(mapFileName, this.baseDir) : null;
 
           const opacity = origMat?.opacity ?? 1.0;
           const isSemiTransparent = opacity < 0.99;
-          const isAlphaCutout = !isSemiTransparent && Boolean(origMat?.transparent);
+          const isEyeOverlay = EYE_OVERLAY_RE.test(matName);
+          const isEyeBase = EYE_BASE_RE.test(matName);
+          const isOverlayCutout = OVERLAY_CUTOUT_RE.test(matName);
+          const initialTransparent = isSemiTransparent || Boolean(origMat?.transparent) || isEyeOverlay;
 
-          // In MMD, textured materials rely on ambient+diffuse=1.0; using white base + texture-multiplied emissive
-          // faithfully reproduces true anime colors (silver-blue hair, ice-blue eyes, peach skin).
           const baseColor = tex
             ? new THREE.Color(0xffffff)
             : (origMat?.color ? origMat.color.clone() : new THREE.Color(0xffffff));
@@ -120,29 +197,77 @@ export class MaterialBinder {
             map: tex,
             emissive: tex ? new THREE.Color(0xffffff) : baseColor.clone(),
             emissiveMap: tex,
-            emissiveIntensity: tex ? 0.14 : 0.10,
+            emissiveIntensity: isEyeOverlay ? 0.45 : (isEyeBase ? 0.28 : (tex ? 0.14 : 0.10)),
             roughness: 0.96,
             metalness: 0.0,
             envMapIntensity: 0.0,
             side: origMat?.side ?? THREE.DoubleSide,
-            transparent: isSemiTransparent || isAlphaCutout,
+            transparent: initialTransparent,
             opacity,
-            alphaTest: isAlphaCutout ? 0.12 : 0.0,
-            depthWrite: !isSemiTransparent,
+            alphaTest: 0.0,
+            depthWrite: !(isSemiTransparent || isEyeOverlay),
           });
 
-          seenMat.set(cacheKey, built);
-          this.boundRecords.push({
+          const rec = {
             materialName: matName,
             material: built,
             param: null,
-            diffuse: tex ? { name: origMat?.userData?.MMD?.mapFileName || 'Texture' } : null,
+            diffuse: tex
+              ? {
+                  name: matchedEntry ? matchedEntry.name : (mapFileName || 'Texture'),
+                  requested: mapFileName,
+                  missing: Boolean(mapFileName && !matchedEntry),
+                }
+              : null,
             normal: null,
-            alpha: (isSemiTransparent || isAlphaCutout) ? { name: 'Alpha' } : null,
+            alpha: initialTransparent ? { name: 'Alpha' } : null,
             transparent: built.transparent,
             doubleSide: built.side === THREE.DoubleSide,
             meshCount: 0,
-          });
+          };
+
+          if (tex) {
+            const syncTextureAndAlpha = (t) => {
+              t.colorSpace = THREE.SRGBColorSpace;
+              t.needsUpdate = true;
+
+              const info = analyzeTexturePixels(t);
+              const needsAlpha = isSemiTransparent || Boolean(origMat?.transparent) || info.hasAlpha || isEyeOverlay;
+
+              if (info.isDarkBgAdditive && isEyeOverlay) {
+                // Black-background eye highlight/starlight without alpha channel -> additive blend
+                built.transparent = true;
+                built.blending = THREE.AdditiveBlending;
+                built.depthWrite = false;
+                built.alphaTest = 0.0;
+                rec.alpha = { name: 'Additive' };
+                rec.transparent = true;
+              } else if (needsAlpha) {
+                built.transparent = true;
+                const useSoftBlend = isSemiTransparent || isEyeOverlay || info.hasSoftAlpha || isOverlayCutout;
+                built.alphaTest = useSoftBlend ? 0.0 : 0.05;
+                built.depthWrite = !(isSemiTransparent || isEyeOverlay || (info.hasSoftAlpha && !isEyeBase));
+                rec.alpha = { name: 'Alpha' };
+                rec.transparent = true;
+              }
+
+              built.needsUpdate = true;
+              this._scheduleNotify();
+            };
+
+            if (tex.image && (tex.image.width > 0 || tex.image.data)) {
+              syncTextureAndAlpha(tex);
+            } else {
+              tex.colorSpace = THREE.SRGBColorSpace;
+              tex.needsUpdate = true;
+              if (Array.isArray(tex.readyCallbacks)) {
+                tex.readyCallbacks.push(syncTextureAndAlpha);
+              }
+            }
+          }
+
+          seenMat.set(cacheKey, built);
+          this.boundRecords.push(rec);
           return built;
         });
 
@@ -165,10 +290,10 @@ export class MaterialBinder {
         }
 
         const param = this.bundle.findMaterialParam(matName);
-        let diffuseEntry = param?.mainTex ? this.bundle.findTexture(param.mainTex) : null;
+        let diffuseEntry = param?.mainTex ? this.bundle.findTexture(param.mainTex, this.baseDir) : null;
         if (!diffuseEntry && !origMat?.map) diffuseEntry = this._heuristicFindDiffuse(matName);
 
-        let normalEntry = param?.bumpMap ? this.bundle.findTexture(param.bumpMap) : null;
+        let normalEntry = param?.bumpMap ? this.bundle.findTexture(param.bumpMap, this.baseDir) : null;
         if (!normalEntry && diffuseEntry) normalEntry = this._heuristicFindNormal(diffuseEntry);
 
         const lowerName = matName.toLowerCase();
@@ -220,7 +345,7 @@ export class MaterialBinder {
           materialName: matName,
           material: built,
           param,
-          diffuse: diffuseEntry || (diffuseTex ? { name: 'Bound' } : null),
+          diffuse: diffuseEntry || (diffuseTex ? { name: origMat?.userData?.MMD?.mapFileName || 'Bound' } : null),
           normal: normalEntry || (normalTex ? { name: 'Normal' } : null),
           alpha: alphaEntry,
           transparent: built.transparent,
@@ -341,6 +466,7 @@ export class MaterialBinder {
   }
 
   dispose() {
+    clearTimeout(this._updateTimer);
     for (const tex of this.textureCache.values()) {
       tex.dispose();
     }

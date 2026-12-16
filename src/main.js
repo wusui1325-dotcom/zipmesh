@@ -88,6 +88,7 @@ const viewer = new Viewer3D(canvas, ({ fps, triangles }) => {
   $('fps-val').textContent = fps;
   $('tri-val').textContent = formatCount(triangles) + ' tris';
 });
+viewer.onMaterialsUpdated = (recs) => renderMaterials(recs);
 
 function formatCount(n) {
   if (n >= 1_000_000) return (n / 1_000_000).toFixed(2) + 'M';
@@ -338,9 +339,18 @@ function renderMaterials(records) {
     row.className = 'list-row';
 
     const tags = [];
-    if (rec.diffuse) tags.push('<span class="tag green">Diffuse</span>');
+    if (rec.diffuse) {
+      if (rec.diffuse.missing) {
+        tags.push(`<span class="tag amber" title="Missing: ${rec.diffuse.requested}">Missing: ${rec.diffuse.name}</span>`);
+      } else {
+        const label = rec.diffuse.name && rec.diffuse.name !== 'Texture' && rec.diffuse.name !== 'Bound'
+          ? rec.diffuse.name
+          : 'Diffuse';
+        tags.push(`<span class="tag green" title="${rec.diffuse.requested || label}">${label}</span>`);
+      }
+    }
     if (rec.normal) tags.push('<span class="tag">Normal</span>');
-    if (rec.alpha) tags.push('<span class="tag amber">Alpha</span>');
+    if (rec.alpha) tags.push(`<span class="tag amber">${rec.alpha.name || 'Alpha'}</span>`);
     if (rec.doubleSide) tags.push('<span class="tag">2-Side</span>');
 
     const main = document.createElement('div');

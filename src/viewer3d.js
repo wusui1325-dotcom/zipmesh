@@ -7,6 +7,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import { MTLLoader } from 'three/examples/jsm/loaders/MTLLoader.js';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
+import { TGALoader } from 'three/examples/jsm/loaders/TGALoader.js';
 import { MMDLoader } from 'three/examples/jsm/loaders/MMDLoader.js';
 import { MMDAnimationHelper } from 'three/examples/jsm/animation/MMDAnimationHelper.js';
 import { MaterialBinder } from './materialBinder.js';
@@ -100,6 +101,7 @@ export class Viewer3D {
     this.showGrid = true;
     this.modelMetrics = null;
     this.meshList = [];
+    this.onMaterialsUpdated = null;
 
     this.clock = new THREE.Clock();
     this._frames = 0;
@@ -199,6 +201,24 @@ export class Viewer3D {
       if (hit) return bundle.getBlobUrl(hit.path);
       return WHITE_1X1_PNG;
     });
+
+    // Smart .tga handler: only invoke TGALoader if the resolved ZIP file is genuinely a .tga.
+    // Otherwise (matched .png/.bmp or missing fallback WHITE_1X1_PNG), use TextureLoader so TGALoader never crashes to pitch-black.
+    const tgaLoader = new TGALoader(manager);
+    const texLoader = new THREE.TextureLoader(manager);
+    texLoader.setCrossOrigin('anonymous');
+    manager.addHandler(/\.tga$/i, {
+      load(url, onLoad, onProgress, onError) {
+        let clean = url.replace(/^.*__zip__\//, '');
+        try { clean = decodeURIComponent(clean); } catch {}
+        const hit = bundle.findTexture(clean, baseDir);
+        if (hit && hit.ext === 'tga') {
+          return tgaLoader.load(url, onLoad, onProgress, onError);
+        }
+        return texLoader.load(url, onLoad, onProgress, onError);
+      },
+    });
+
     return manager;
   }
 
@@ -210,7 +230,8 @@ export class Viewer3D {
     const bytes = bundle.getBytes(modelEntry.path);
     if (!bytes) throw new Error(`Model file not found: ${modelEntry.path}`);
 
-    const manager = this._createLoadingManager(bundle, modelEntry.dir || '');
+    const baseDir = modelEntry.dir || '';
+    const manager = this._createLoadingManager(bundle, baseDir);
     const ext = modelEntry.ext;
     let root = null;
     let animations = [];
@@ -291,7 +312,9 @@ export class Viewer3D {
     this.scene.add(wrapper);
 
     this.applyToneAndLightForMode();
-    this.binder = new MaterialBinder(this.renderer, bundle);
+    this.binder = new MaterialBinder(this.renderer, bundle, baseDir, (recs) => {
+      this.onMaterialsUpdated?.(recs);
+    });
     const boundMaterials = this.binder.bindScene(wrapper, this.shadingMode, this.isMMD);
 
     let vertices = 0;
@@ -324,7 +347,6 @@ export class Viewer3D {
       this.scene.add(this.skeletonHelper);
     }
 
-    // Animations: embedded clips or VMD motions in ZIP for MMD
     this.animations = animations;
     if (animations.length > 0) {
       this.mixer = new THREE.AnimationMixer(root);
@@ -388,7 +410,6 @@ export class Viewer3D {
     const isMMDAnime = this.isMMD && this.shadingMode === 'anime';
 
     if (isMMDAnime) {
-      // Balanced MMD lighting (prevents overblown white skin & preserves anime colors)
       if (preset === 'dramatic') {
         this.hemiLight.intensity = 0.42;
         this.keyLight.intensity = 0.95;
@@ -404,7 +425,6 @@ export class Viewer3D {
         this.rimLight.intensity = 0.22;
         this.renderer.toneMappingExposure = 1.0;
       } else {
-        // anime default for MMD (NeutralToneMapping + balanced exposure, zero flashbang)
         this.hemiLight.color.setHex(0xffffff);
         this.hemiLight.groundColor.setHex(0x9aa4b8);
         this.hemiLight.intensity = 0.65;

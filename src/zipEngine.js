@@ -5,6 +5,57 @@ const MOTION_EXTS = new Set(['vmd', 'vpd']);
 const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif', 'tga', 'sph', 'spa']);
 const RENDER_PATTERNS = [/^_?render\./i, /^preview\./i, /^thumb(nail)?\./i, /^cover\./i];
 
+// Extension priority for stem-based fallback lookup (never let a toon/sphere .bmp overwrite a diffuse .png)
+const EXT_PRIORITY = {
+  png: 9,
+  webp: 8,
+  jpg: 7,
+  jpeg: 7,
+  tga: 6,
+  gif: 5,
+  bmp: 2,
+  sph: 1,
+  spa: 1,
+};
+
+// CJK variant normalization (Japanese Shinjitai / Traditional / Simplified) for PMX texture matching
+const CJK_VARIANTS = {
+  '髪': '发', '髮': '发',
+  '顔': '颜', '顏': '颜',
+  '歯': '齿', '齒': '齿',
+  '剣': '剑', '劍': '剑',
+  '黒': '黑',
+  '飾': '饰',
+  '領': '领',
+  '體': '体',
+  '槍': '枪',
+  '長': '长',
+  '頭': '头',
+  '風': '风',
+  '氷': '冰',
+  '藍': '蓝',
+  '銀': '银',
+  '絲': '丝',
+  '麗': '丽',
+  '華': '华',
+  '葉': '叶',
+  '鳥': '鸟',
+  '龍': '龙',
+  '夢': '梦',
+  '桜': '樱', '櫻': '樱',
+  '羽': '羽',
+  '瞳': '瞳',
+  '睫': '睫',
+};
+
+function normalizeCjk(str) {
+  let out = '';
+  for (const ch of str) {
+    out += CJK_VARIANTS[ch] || ch;
+  }
+  return out;
+}
+
 const MIME_MAP = {
   png: 'image/png',
   jpg: 'image/jpeg',
@@ -69,7 +120,6 @@ function buildZipNameFixMap(u8) {
   const fixMap = new Map();
   try {
     const view = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
-    // Find End of Central Directory (0x06054b50) from the end
     let eocd = -1;
     const minPos = Math.max(0, u8.length - 65557);
     for (let i = u8.length - 22; i >= minPos; i--) {
@@ -205,8 +255,29 @@ export class ZipAssetBundle {
     this.texByPath = new Map();
     this.texByBase = new Map();
     this.texByStem = new Map();
+    this.texByCjkBase = new Map();
+    this.texByCjkStem = new Map();
 
     this._index();
+  }
+
+  _setPreferredStem(map, key, texEntry) {
+    const prev = map.get(key);
+    if (!prev) {
+      map.set(key, texEntry);
+      return;
+    }
+    const prevInParams = prev.path.toLowerCase().startsWith('parameters/');
+    const curInParams = texEntry.path.toLowerCase().startsWith('parameters/');
+    if (prevInParams && !curInParams) {
+      map.set(key, texEntry);
+      return;
+    }
+    const prevPrio = EXT_PRIORITY[prev.ext] || 0;
+    const curPrio = EXT_PRIORITY[texEntry.ext] || 0;
+    if (curPrio > prevPrio) {
+      map.set(key, texEntry);
+    }
   }
 
   _index() {
@@ -238,10 +309,11 @@ export class ZipAssetBundle {
 
         this.texByPath.set(path.toLowerCase(), texEntry);
         this.texByBase.set(name.toLowerCase(), texEntry);
-        const stemKey = stem.toLowerCase();
-        if (!this.texByStem.has(stemKey) || !path.toLowerCase().startsWith('parameters/')) {
-          this.texByStem.set(stemKey, texEntry);
-        }
+        this._setPreferredStem(this.texByStem, stem.toLowerCase(), texEntry);
+
+        const cjkBase = normalizeCjk(name.toLowerCase());
+        if (!this.texByCjkBase.has(cjkBase)) this.texByCjkBase.set(cjkBase, texEntry);
+        this._setPreferredStem(this.texByCjkStem, normalizeCjk(stem.toLowerCase()), texEntry);
       } else if (ext === 'mtl') {
         this.mtlFiles.set(name.toLowerCase(), path);
       } else if (ext === 'txt' || ext === 'json') {
@@ -295,7 +367,7 @@ export class ZipAssetBundle {
 
   findTexture(query, baseDir = '') {
     if (!query) return null;
-    const clean = normalizePath(query.replace(/^blob:[^/]+\//, ''));
+    const clean = normalizePath(query.replace(/^blob:[^/]+\//, '').trim());
     const lower = clean.toLowerCase();
 
     if (baseDir) {
@@ -308,8 +380,14 @@ export class ZipAssetBundle {
     const base = getBaseName(clean).toLowerCase();
     if (this.texByBase.has(base)) return this.texByBase.get(base);
 
+    const cjkBase = normalizeCjk(base);
+    if (this.texByCjkBase.has(cjkBase)) return this.texByCjkBase.get(cjkBase);
+
     const stem = getStem(base).toLowerCase();
     if (this.texByStem.has(stem)) return this.texByStem.get(stem);
+
+    const cjkStem = normalizeCjk(stem);
+    if (this.texByCjkStem.has(cjkStem)) return this.texByCjkStem.get(cjkStem);
 
     // Handle DAE ids like Foo_Tex_Body_Diffuse_png
     const daeStem = stem.replace(/_(png|jpg|jpeg|tga|webp|bmp)$/i, '');
