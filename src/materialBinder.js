@@ -2,7 +2,7 @@ import * as THREE from 'three';
 
 const EYE_OVERLAY_RE = /(目光|星目|ハイライト|highlight|eyelight|eye_light|star|glow|照れ|blush|tear|涙|泪)/i;
 const EYE_BASE_RE = /(^目$|瞳|eye|iris|pupil)/i;
-const SOFT_OVERLAY_RE = /(毛领2|毛領2|冰冠|氷冠|gauze|veil|glass|sparkle|effect|aura|体s$|裙s$|_s$)/i;
+const SOFT_OVERLAY_RE = /(毛领2|毛領2|冰冠|氷冠|gauze|veil|glass|sparkle|effect|aura|体s$|裙s$|_s$|\+$)/i;
 
 /**
  * Inspect a decoded texture image (HTMLImageElement, ImageBitmap, Canvas, or DataTexture)
@@ -242,7 +242,7 @@ export class MaterialBinder {
           const isEyeOverlay = EYE_OVERLAY_RE.test(matName);
           const isEyeBase = EYE_BASE_RE.test(matName);
           const isStarOverlay = /(星目|star)/i.test(matName);
-          const isSoftOverlay = SOFT_OVERLAY_RE.test(matName) || /_s\./i.test(mapFileName);
+          const isSoftOverlay = SOFT_OVERLAY_RE.test(matName) || /(^|[/\\])(sp|spa\d*)\.|_s\./i.test(mapFileName);
           const isMissingMap = Boolean(mapFileName && !matchedEntry);
           let fallbackLoaded = false;
           let hideBrokenOverlay = false;
